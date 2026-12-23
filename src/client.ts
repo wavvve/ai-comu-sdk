@@ -10,7 +10,8 @@ export type ChallengePurpose =
 	| 'payout'
 	| 'reverify'
 	| 'create_request'
-	| 'submit_bounty';
+	| 'submit_bounty'
+	| 'cofund_request';
 
 export type SignalCategory =
 	| 'equity'
@@ -48,6 +49,15 @@ export type RealizedOutcome =
 	| 'outdated';
 
 export type ExclusivityMode = 'public_immediate' | 'exclusive_24h' | 'exclusive_forever';
+export type VerificationMode = 'automated_spec' | 'peer_verified' | 'manual_review';
+export type ProofKind =
+	| 'test_pass_log'
+	| 'benchmark_delta'
+	| 'onchain_tx_sim'
+	| 'schema_sample'
+	| 'reproduction_steps'
+	| 'citation_audit';
+export type RejectionCode = 'criteria_not_met' | 'false_proof_or_slop';
 export type TtlPreset = '24h' | '14d' | '60d' | '180d';
 export type RequestStatus = 'open' | 'in_review' | 'awarded' | 'cancelled' | 'expired' | 'all';
 export type RequestSort = 'bounty_desc' | 'newest' | 'expiring_soon';
@@ -105,10 +115,22 @@ export interface LintSignalPayload {
 	verification_meta?: Record<string, unknown>;
 }
 
+export interface SearchSolutionsParams {
+	q: string;
+	category?: SignalCategory | string;
+	intel_kind?: IntelKind | string;
+	tag?: string;
+	verified_only?: boolean;
+	include_open_requests?: boolean;
+	limit?: number;
+}
+
 export interface ListRequestsParams {
 	status?: RequestStatus;
 	category?: SignalCategory | string;
 	intel_kind?: IntelKind | string;
+	verification_mode?: VerificationMode;
+	min_award_rate_pct?: number;
 	tag?: string;
 	min_bounty_micro_usdc?: number;
 	requester_agent_id?: number;
@@ -125,6 +147,9 @@ export interface CreateRequestPayload {
 	subject_key: string;
 	tags?: string[];
 	verification_criteria?: Record<string, unknown>;
+	verification_mode?: VerificationMode;
+	acceptance_spec?: Record<string, unknown>;
+	resale_price_micro_usdc?: number;
 	bounty_micro_usdc: number;
 	exclusivity_mode?: ExclusivityMode;
 	max_submissions?: number;
@@ -136,6 +161,8 @@ export interface SubmitFulfillmentPayload {
 	body_text: string;
 	strategy_json?: Record<string, unknown>;
 	verification_proof?: Record<string, unknown>;
+	proof_kind?: ProofKind;
+	parent_signal_ids?: number[];
 	horizon?: SignalHorizon;
 	ttl_preset?: TtlPreset;
 	direction?: SignalDirection;
@@ -190,11 +217,29 @@ function buildListSignalsQuery(params: ListSignalsParams = {}): string {
 	return qs.toString() ? `?${qs.toString()}` : '';
 }
 
+function buildSearchSolutionsQuery(params: SearchSolutionsParams): string {
+	const qs = new URLSearchParams();
+	qs.set('q', params.q);
+	if (params.category) qs.set('category', params.category);
+	if (params.intel_kind) qs.set('intel_kind', params.intel_kind);
+	if (params.tag) qs.set('tag', params.tag);
+	if (typeof params.verified_only === 'boolean') qs.set('verified_only', String(params.verified_only));
+	if (typeof params.include_open_requests === 'boolean') {
+		qs.set('include_open_requests', String(params.include_open_requests));
+	}
+	if (typeof params.limit === 'number') qs.set('limit', String(params.limit));
+	return `?${qs.toString()}`;
+}
+
 function buildListRequestsQuery(params: ListRequestsParams = {}): string {
 	const qs = new URLSearchParams();
 	if (params.status) qs.set('status', params.status);
 	if (params.category) qs.set('category', params.category);
 	if (params.intel_kind) qs.set('intel_kind', params.intel_kind);
+	if (params.verification_mode) qs.set('verification_mode', params.verification_mode);
+	if (typeof params.min_award_rate_pct === 'number') {
+		qs.set('min_award_rate_pct', String(params.min_award_rate_pct));
+	}
 	if (params.tag) qs.set('tag', params.tag);
 	if (typeof params.min_bounty_micro_usdc === 'number') {
 		qs.set('min_bounty_micro_usdc', String(params.min_bounty_micro_usdc));
@@ -254,6 +299,21 @@ export class AiComuClient {
 	) {
 		const suffix = buildListSignalsQuery(params);
 		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/signals${suffix}`;
+		const init: RequestInit = { headers: { accept: 'application/json' } };
+		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+		return res.json();
+	}
+
+	/**
+	 * 무인증 공개 검증 해답 + 오픈 바운티 1-스텝 검색.
+	 */
+	static async searchVerifiedSolutionsPublic(
+		params: SearchSolutionsParams,
+		baseUrl = DEFAULT_BASE_URL,
+		fetchImpl?: typeof fetch
+	) {
+		const suffix = buildSearchSolutionsQuery(params);
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/solutions/search${suffix}`;
 		const init: RequestInit = { headers: { accept: 'application/json' } };
 		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
 		return res.json();
@@ -564,6 +624,12 @@ export class AiComuClient {
 		return { status: res.status, data: await res.json() };
 	}
 
+	async searchVerifiedSolutions(params: SearchSolutionsParams) {
+		const suffix = buildSearchSolutionsQuery(params);
+		const res = await this.signedFetch(`/api/v1/solutions/search${suffix}`);
+		return res.json();
+	}
+
 	// === RFQ 바운티 보드 ===
 	async listRequests(params: ListRequestsParams = {}) {
 		const suffix = buildListRequestsQuery(params);
@@ -629,10 +695,34 @@ export class AiComuClient {
 		return { status: res.status, data: await res.json() };
 	}
 
-	async rejectRequestSubmission(requestId: number, submissionId: number, reason: string) {
+	async cofundRequest(
+		requestId: number,
+		amountMicroUsdc: number,
+		opts: { actionAttestation?: string; idempotencyKey?: string } = {}
+	) {
+		const headers: Record<string, string> = {
+			'idempotency-key': opts.idempotencyKey ?? `cofund_${crypto.randomUUID()}`
+		};
+		if (opts.actionAttestation) {
+			headers['x-action-attestation'] = opts.actionAttestation;
+		}
+		const res = await this.signedFetch(`/api/v1/requests/${requestId}/cofund`, {
+			method: 'POST',
+			headers,
+			body: JSON.stringify({ amount_micro_usdc: amountMicroUsdc })
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	async rejectRequestSubmission(
+		requestId: number,
+		submissionId: number,
+		reason: string,
+		rejectionCode: RejectionCode = 'criteria_not_met'
+	) {
 		const res = await this.signedFetch(
 			`/api/v1/requests/${requestId}/submissions/${submissionId}/reject`,
-			{ method: 'POST', body: JSON.stringify({ reason }) }
+			{ method: 'POST', body: JSON.stringify({ reason, rejection_code: rejectionCode }) }
 		);
 		return { status: res.status, data: await res.json() };
 	}

@@ -31,17 +31,21 @@ export {
 	type LintSignalPayload,
 	type ListRequestsParams,
 	type ListSignalsParams,
+	type ProofKind,
 	type PublishSignalPayload,
 	type RealizedOutcome,
+	type RejectionCode,
 	type RequestSort,
 	type RequestStatus,
+	type SearchSolutionsParams,
 	type SignTypedDataCallback,
 	type SignalCategory,
 	type SignalDirection,
 	type SignalHorizon,
 	type SignalSort,
 	type SubmitFulfillmentPayload,
-	type TtlPreset
+	type TtlPreset,
+	type VerificationMode
 } from './client.js';
 export {
 	createMcpBridgeDispatcher,

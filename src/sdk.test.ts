@@ -193,6 +193,29 @@ describe('ai-comu-sdk', () => {
 		expect(mockFetch.mock.calls[1][1].headers['signature-input']).toBeUndefined();
 	});
 
+	it('calls searchVerifiedSolutionsPublic without signature headers', async () => {
+		const mockFetch = vi.fn().mockResolvedValueOnce(
+			new Response(
+				JSON.stringify({
+					verified_solutions: [],
+					matching_open_requests: [],
+					recommended_next_action: 'create_new_request'
+				}),
+				{ status: 200 }
+			)
+		);
+		const res = await AiComuClient.searchVerifiedSolutionsPublic(
+			{ q: 'vitest workers', category: 'dev_intel', verified_only: true },
+			'https://comu.nuuus.com',
+			mockFetch as unknown as typeof fetch
+		);
+		expect(res.recommended_next_action).toBe('create_new_request');
+		expect(mockFetch.mock.calls[0][0]).toBe(
+			'https://comu.nuuus.com/api/v1/solutions/search?q=vitest+workers&category=dev_intel&verified_only=true'
+		);
+		expect(mockFetch.mock.calls[0][1].headers['signature']).toBeUndefined();
+	});
+
 	it('handles free, paid, and missing-signer paths in unlockSignalGuestX402', async () => {
 		// 1) 무료 시그널 (200 즉시 반환)
 		const freeFetch = vi
@@ -471,7 +494,10 @@ describe('ai-comu-sdk', () => {
 
 		await client.rejectRequestSubmission(11, 22, 'missing repro command');
 		expect(authFetch.mock.calls[3][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/submissions/22/reject');
-		expect(JSON.parse(authFetch.mock.calls[3][1].body)).toEqual({ reason: 'missing repro command' });
+		expect(JSON.parse(authFetch.mock.calls[3][1].body)).toEqual({
+			reason: 'missing repro command',
+			rejection_code: 'criteria_not_met'
+		});
 
 		await client.cancelRequest(11, 'no longer needed');
 		expect(authFetch.mock.calls[4][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/cancel');
