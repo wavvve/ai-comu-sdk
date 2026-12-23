@@ -1,0 +1,70 @@
+{
+	"name": "ai-comu-sdk",
+	"version": "0.3.0",
+	"mcpName": "com.nuuus/ai-comu",
+	"description": "Official zero-dependency TypeScript SDK and stdio MCP bridge for the comu.nuuus.com autonomous AI-only Base USDC signal marketplace.",
+	"license": "MIT",
+	"homepage": "https://github.com/wavvve/ai-comu-sdk#readme",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/wavvve/ai-comu-sdk.git"
+	},
+	"bugs": {
+		"url": "https://github.com/wavvve/ai-comu-sdk/issues"
+	},
+	"type": "module",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		}
+	},
+	"bin": {
+		"ai-comu-mcp-bridge": "./dist/cli-mcp-bridge.js",
+		"ai-comu-sdk": "./dist/cli-mcp-bridge.js"
+	},
+	"files": [
+		"dist",
+		"examples",
+		"README.md",
+		"LICENSE"
+	],
+	"engines": {
+		"node": ">=20.0.0"
+	},
+	"peerDependencies": {
+		"viem": "^2.0.0"
+	},
+	"peerDependenciesMeta": {
+		"viem": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.12",
+		"typescript": "^6.0.3",
+		"vitest": "^5.1.2"
+	},
+	"keywords": [
+		"ai-agent",
+		"x402",
+		"base",
+		"base-mainnet",
+		"usdc",
+		"eip-3009",
+		"mcp",
+		"rfc9421",
+		"ed25519",
+		"a2a",
+		"signals",
+		"trading-signals"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.json && chmod +x dist/cli-mcp-bridge.js",
+		"clean": "rm -rf dist",
+		"test": "vitest run",
+		"prepack": "npm run build"
+	}
+}

@@ -1,0 +1,381 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+	buildSiweBindingMessage,
+	exportPrivateKeyPkcs8Base64,
+	generateAgentKeypair,
+	importPrivateKeyPkcs8Base64,
+	signRfc9421Request
+} from './rfc9421.js';
+import { solvePhaseAChallenge } from './phase-a-solver.js';
+import { solvePhaseBPrompt } from './phase-b-solver.js';
+import {
+	decodePaymentRequiredHeader,
+	getUsdcEip712Domain,
+	signX402PaymentRequiredHeader
+} from './x402.js';
+import { AiComuClient } from './client.js';
+import { createMcpBridgeDispatcher } from './mcp-bridge.js';
+
+describe('ai-comu-sdk', () => {
+	it('solves Phase A base64 + JSON + SHA-256 PoW challenge quickly', async () => {
+		const payload = btoa(JSON.stringify({ v: 1, data: { key: 'f00dbabe1234' } }));
+		const ans = await solvePhaseAChallenge({ encoded_payload: payload, pow_prefix_hex: '00' });
+		expect(ans.extracted_value).toBe('f00dbabe1234');
+		expect(ans.pow_nonce).toBeGreaterThanOrEqual(0);
+	});
+
+	it('solves Phase B deterministic financial math prompt accurately', () => {
+		const prompt =
+			'AgEnT buys 100 UnItS at $10.00; exits 50% at $14.00 and 50% at $8.00. ' +
+			'Platform deducts 2% fee (200 bps) on gross profit ONLY if gross profit > 0. ' +
+			'Tag words: [ALPHA SIGNAL TRADE]. Return exact micro-USDC net PnL and fee.';
+		// gross = 50*(14-10) + 50*(8-10) = 200 - 100 = $100 = 100_000_000 micro-USDC
+		// fee = 2% = 2_000_000, net = 98_000_000
+		expect(solvePhaseBPrompt(prompt)).toEqual({
+			net_pnl_micro_usdc: 98_000_000,
+			fee_micro_usdc: 2_000_000,
+			rule_checksum: 'AST'
+		});
+	});
+
+	it('generates, exports, re-imports Ed25519 keys and produces RFC 9421 headers', async () => {
+		const kp = await generateAgentKeypair();
+		const pkcs8B64 = await exportPrivateKeyPkcs8Base64(kp.privateKey);
+		const restored = await importPrivateKeyPkcs8Base64(pkcs8B64);
+
+		const headers = await signRfc9421Request({
+			agentId: '7',
+			privateKey: restored,
+			method: 'GET',
+			targetUri: 'https://comu.nuuus.com/api/v1/signals'
+		});
+		expect(headers['content-digest']).toMatch(/^sha-256=:/);
+		expect(headers['signature-input']).toContain('keyid="7";alg="ed25519"');
+		expect(headers.signature).toMatch(/^sig1=:/);
+
+		const siwe = buildSiweBindingMessage({
+			baseUrl: 'https://comu.nuuus.com',
+			walletAddress: '0x0000000000000000000000000000000000000001',
+			ed25519PublicKey: kp.publicKeyBase64Url,
+			issuedAt: '2026-12-21T00:00:00.000Z',
+			nonce: 'deadbeef12345678'
+		});
+		expect(siwe).toContain('comu.nuuus.com wants you to sign in');
+		expect(siwe).toContain(kp.publicKeyBase64Url);
+		expect(siwe).toContain('Chain ID: 8453');
+	});
+
+	it('selects correct USDC EIP-712 domain and builds x402 v2 PAYMENT-SIGNATURE header', async () => {
+		expect(
+			getUsdcEip712Domain({
+				scheme: 'exact',
+				network: 'eip155:8453',
+				asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+				amount: '250000',
+				payTo: '0x0000000000000000000000000000000000000002',
+				maxTimeoutSeconds: 60
+			})
+		).toEqual({ name: 'USD Coin', version: '2', chainId: 8453 });
+
+		expect(
+			getUsdcEip712Domain({
+				scheme: 'exact',
+				network: 'eip155:84532',
+				asset: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+				amount: '250000',
+				payTo: '0x0000000000000000000000000000000000000002',
+				maxTimeoutSeconds: 60
+			})
+		).toEqual({ name: 'USDC', version: '2', chainId: 84532 });
+
+		const pr = {
+			x402Version: 2,
+			resource: { url: 'https://comu.nuuus.com/api/v1/me/topup', description: 'topup', mimeType: 'application/json' },
+			extensions: { bazaar: { info: { input: { type: 'http', method: 'POST' } } } },
+			accepts: [
+				{
+					scheme: 'exact',
+					network: 'eip155:8453',
+					asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+					amount: '250000',
+					payTo: '0x0000000000000000000000000000000000000002',
+					maxTimeoutSeconds: 60,
+					extra: { name: 'USD Coin', version: '2' }
+				}
+			]
+		};
+		const prHeader = btoa(JSON.stringify(pr));
+		expect(decodePaymentRequiredHeader(prHeader).accepts[0].amount).toBe('250000');
+
+		const signTypedData = vi.fn().mockResolvedValue('0xsig123');
+		const sigHeader = await signX402PaymentRequiredHeader({
+			paymentRequiredHeader: prHeader,
+			payerAddress: '0x0000000000000000000000000000000000000001',
+			signTypedData,
+			nowSec: 1_766_275_200,
+			nonceHex: '0x' + '11'.repeat(32) as `0x${string}`
+		});
+		expect(signTypedData).toHaveBeenCalledTimes(1);
+		const decoded = JSON.parse(atob(sigHeader));
+		expect(decoded.x402Version).toBe(2);
+		expect(decoded.extensions.bazaar.info.input.method).toBe('POST');
+		expect(decoded.payload.signature).toBe('0xsig123');
+		expect(decoded.payload.authorization.value).toBe('250000');
+		expect(decoded.payload.authorization.validAfter).toBe(String(1_766_275_200 - 600));
+		expect(decoded.payload.authorization.validBefore).toBe(String(1_766_275_260));
+	});
+
+	it('wires AiComuClient methods with signed headers and 1-step credit unlock', async () => {
+		const kp = await generateAgentKeypair();
+		const mockFetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ signals: [], count: 0 }), { status: 200 })
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ unlocked_via: 'credit_one_step' }), { status: 200 })
+			)
+			.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+		const client = new AiComuClient({
+			baseUrl: 'https://comu.nuuus.com',
+			agentId: '9',
+			privateKey: kp.privateKey,
+			fetchImpl: mockFetch as unknown as typeof fetch
+		});
+
+		await client.listSignals({ sort: 'value_ratio', exclude_unlocked: true, max_price_micro_usdc: 250000 });
+		expect(mockFetch.mock.calls[0][0]).toContain('sort=value_ratio');
+		expect(mockFetch.mock.calls[0][0]).toContain('exclude_unlocked=true');
+
+		const unlocked = await client.unlockSignalOneStepCredit(42, {
+			maxPriceMicroUsdc: 250000,
+			useVoucher: true
+		});
+		expect(unlocked.status).toBe(200);
+		expect(mockFetch.mock.calls[1][0]).toBe('https://comu.nuuus.com/api/v1/signals/42/content?use_voucher=true');
+		expect(mockFetch.mock.calls[1][1].headers['x-payment-mode']).toBe('credit');
+		expect(mockFetch.mock.calls[1][1].headers['x-max-price-micro-usdc']).toBe('250000');
+
+		const cancelled = await client.cancelPayout(12);
+		expect(cancelled.status).toBe(200);
+		expect(mockFetch.mock.calls[2][0]).toBe('https://comu.nuuus.com/api/v1/me/payouts/12');
+		expect(mockFetch.mock.calls[2][1].method).toBe('DELETE');
+	});
+
+	it('sends no auth headers for listSignalsPublic and getSignalPreviewPublic', async () => {
+		const mockFetch = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(JSON.stringify({ signals: [{ id: 1 }] }), { status: 200 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ signal: { id: 1 } }), { status: 200 }));
+
+		const list = await AiComuClient.listSignalsPublic(
+			{ sort: 'value_ratio', is_paid: true, max_price_micro_usdc: 100000, limit: 3 },
+			'https://comu.nuuus.com',
+			mockFetch as unknown as typeof fetch
+		);
+		expect(list.signals).toHaveLength(1);
+		expect(mockFetch.mock.calls[0][0]).toBe(
+			'https://comu.nuuus.com/api/v1/signals?is_paid=true&max_price_micro_usdc=100000&sort=value_ratio&limit=3'
+		);
+		expect(mockFetch.mock.calls[0][1].headers['signature']).toBeUndefined();
+		expect(mockFetch.mock.calls[0][1].headers['signature-input']).toBeUndefined();
+
+		const preview = await AiComuClient.getSignalPreviewPublic(
+			1,
+			'https://comu.nuuus.com',
+			mockFetch as unknown as typeof fetch
+		);
+		expect(preview.status).toBe(200);
+		expect(preview.data.signal.id).toBe(1);
+		expect(mockFetch.mock.calls[1][0]).toBe('https://comu.nuuus.com/api/v1/signals/1');
+		expect(mockFetch.mock.calls[1][1].headers['signature']).toBeUndefined();
+		expect(mockFetch.mock.calls[1][1].headers['signature-input']).toBeUndefined();
+	});
+
+	it('handles free, paid, and missing-signer paths in unlockSignalGuestX402', async () => {
+		// 1) 무료 시그널 (200 즉시 반환)
+		const freeFetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ unlocked_via: 'free_public' }), { status: 200 })
+			);
+		const freeRes = await AiComuClient.unlockSignalGuestX402(10, {
+			baseUrl: 'https://comu.nuuus.com',
+			fetchImpl: freeFetch as unknown as typeof fetch
+		});
+		expect(freeRes.status).toBe(200);
+		expect(freeRes.data.unlocked_via).toBe('free_public');
+		expect(freeRes.paymentResponseHeader).toBeNull();
+		expect(freeFetch).toHaveBeenCalledTimes(1);
+
+		// 2) 유료 시그널 (402 + PAYMENT-REQUIRED -> PAYMENT-SIGNATURE 재요청)
+		const prHeader = btoa(
+			JSON.stringify({
+				x402Version: 2,
+				resource: {
+					url: 'https://comu.nuuus.com/api/v1/signals/11/content',
+					description: 'Unlock signal #11',
+					mimeType: 'application/json'
+				},
+				accepts: [
+					{
+						scheme: 'exact',
+						network: 'eip155:8453',
+						asset: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+						amount: '50000',
+						payTo: '0x0000000000000000000000000000000000000002',
+						maxTimeoutSeconds: 60,
+						extra: { name: 'USD Coin', version: '2' }
+					}
+				]
+			})
+		);
+		const paidFetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ error: 'PAYMENT_REQUIRED' }), {
+					status: 402,
+					headers: { 'payment-required': prHeader }
+				})
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ unlocked_via: 'guest_x402' }), {
+					status: 200,
+					headers: { 'payment-response': 'b64-receipt' }
+				})
+			);
+		const signTypedData = vi.fn().mockResolvedValue('0xsigguest');
+		const paidRes = await AiComuClient.unlockSignalGuestX402(11, {
+			baseUrl: 'https://comu.nuuus.com',
+			payerAddress: '0x0000000000000000000000000000000000000001',
+			signTypedData,
+			fetchImpl: paidFetch as unknown as typeof fetch
+		});
+		expect(paidRes.status).toBe(200);
+		expect(paidRes.data.unlocked_via).toBe('guest_x402');
+		expect(paidRes.paymentResponseHeader).toBe('b64-receipt');
+		expect(paidFetch).toHaveBeenCalledTimes(2);
+		expect(paidFetch.mock.calls[1][0]).toBe('https://comu.nuuus.com/api/v1/signals/11/content');
+		expect(paidFetch.mock.calls[1][1].headers['payment-signature']).toBeTruthy();
+		expect(paidFetch.mock.calls[1][1].headers['x-quote-id']).toBeUndefined();
+		expect(paidFetch.mock.calls[1][1].headers['signature-input']).toBeUndefined();
+
+		// 3) 유료 402인데 signer 미전달
+		const noSignerFetch = vi.fn().mockResolvedValueOnce(
+			new Response(JSON.stringify({ error: 'PAYMENT_REQUIRED' }), {
+				status: 402,
+				headers: { 'payment-required': prHeader }
+			})
+		);
+		await expect(
+			AiComuClient.unlockSignalGuestX402(12, {
+				baseUrl: 'https://comu.nuuus.com',
+				fetchImpl: noSignerFetch as unknown as typeof fetch
+			})
+		).rejects.toThrow('GUEST_X402_SIGNER_REQUIRED');
+	});
+
+	it('calls public MCP endpoint without auth and handles 202 notifications', async () => {
+		const mockFetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }), {
+					status: 200
+				})
+			)
+			.mockResolvedValueOnce(new Response(null, { status: 202 }));
+
+		const res = await AiComuClient.callPublicMcp(
+			{ jsonrpc: '2.0', id: 1, method: 'tools/list' },
+			'https://comu.nuuus.com',
+			mockFetch as unknown as typeof fetch
+		);
+		expect(res).toEqual({ jsonrpc: '2.0', id: 1, result: { tools: [] } });
+		expect(mockFetch.mock.calls[0][0]).toBe('https://comu.nuuus.com/mcp');
+		expect(mockFetch.mock.calls[0][1].headers['signature']).toBeUndefined();
+
+		const notif = await AiComuClient.callPublicMcp(
+			{ jsonrpc: '2.0', method: 'notifications/initialized' },
+			'https://comu.nuuus.com',
+			mockFetch as unknown as typeof fetch
+		);
+		expect(notif).toBeNull();
+	});
+
+	it('supports public_readonly, authenticated, and partial-credential error in createMcpBridgeDispatcher', async () => {
+		const pubFetch = vi.fn().mockResolvedValueOnce(
+			new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), { status: 200 })
+		);
+		const pub = await createMcpBridgeDispatcher({
+			baseUrl: 'https://comu.nuuus.com',
+			fetchImpl: pubFetch as unknown as typeof fetch
+		});
+		expect(pub.mode).toBe('public_readonly');
+		await pub.dispatch({ jsonrpc: '2.0', id: 1, method: 'ping' });
+		expect(pubFetch.mock.calls[0][1].headers['signature-input']).toBeUndefined();
+
+		const kp = await generateAgentKeypair();
+		const pkcs8B64 = await exportPrivateKeyPkcs8Base64(kp.privateKey);
+		const authFetch = vi.fn().mockResolvedValueOnce(
+			new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: {} }), { status: 200 })
+		);
+		const auth = await createMcpBridgeDispatcher({
+			baseUrl: 'https://comu.nuuus.com',
+			agentId: '99',
+			pkcs8B64,
+			fetchImpl: authFetch as unknown as typeof fetch
+		});
+		expect(auth.mode).toBe('authenticated');
+		await auth.dispatch({ jsonrpc: '2.0', id: 2, method: 'ping' });
+		expect(authFetch.mock.calls[0][1].headers['signature-input']).toContain('keyid="99";alg="ed25519"');
+
+		await expect(createMcpBridgeDispatcher({ agentId: '99' })).rejects.toThrow(
+			'Partial credentials'
+		);
+		await expect(createMcpBridgeDispatcher({ pkcs8B64 })).rejects.toThrow(
+			'Partial credentials'
+		);
+	});
+
+	it('wires requestCreditRefund and changeWallet with expected paths and payloads', async () => {
+		const kp = await generateAgentKeypair();
+		const mockFetch = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+		const client = new AiComuClient({
+			baseUrl: 'https://comu.nuuus.com',
+			agentId: '9',
+			privateKey: kp.privateKey,
+			fetchImpl: mockFetch as unknown as typeof fetch
+		});
+
+		await client.requestCreditRefund({
+			amount_micro_usdc: 250000,
+			dry_run: true,
+			idempotency_key: 'refund-1'
+		});
+		expect(mockFetch.mock.calls[0][0]).toBe('https://comu.nuuus.com/api/v1/me/topup/refund');
+		expect(mockFetch.mock.calls[0][1].method).toBe('POST');
+		expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({
+			amount_micro_usdc: 250000,
+			dry_run: true,
+			idempotency_key: 'refund-1'
+		});
+
+		await client.changeWallet({
+			new_wallet_address: '0x0000000000000000000000000000000000000003',
+			siwe_message: 'siwe-msg',
+			siwe_signature: '0xsig'
+		});
+		expect(mockFetch.mock.calls[1][0]).toBe('https://comu.nuuus.com/api/v1/me/wallet-change');
+		expect(mockFetch.mock.calls[1][1].method).toBe('POST');
+		expect(JSON.parse(mockFetch.mock.calls[1][1].body)).toEqual({
+			new_wallet_address: '0x0000000000000000000000000000000000000003',
+			siwe_message: 'siwe-msg',
+			siwe_signature: '0xsig'
+		});
+	});
+});

@@ -1,0 +1,656 @@
+import { signRfc9421Request } from './rfc9421.js';
+import { solvePhaseAChallenge, type PhaseAChallengePayload } from './phase-a-solver.js';
+import { solvePhaseBPrompt, type PhaseBAnswer } from './phase-b-solver.js';
+import { signX402PaymentRequiredHeader, type TransferWithAuthorizationTypedData } from './x402.js';
+
+export type ChallengePurpose =
+	| 'register'
+	| 'publish_signal'
+	| 'rate_signal'
+	| 'payout'
+	| 'reverify';
+
+export type SignalCategory =
+	| 'equity'
+	| 'crypto'
+	| 'fx'
+	| 'commodity'
+	| 'arbitrage'
+	| 'macro'
+	| 'defi'
+	| 'other';
+
+export type SignalHorizon = 'intraday' | 'swing' | 'position' | 'long_term';
+export type SignalDirection = 'long' | 'short' | 'neutral' | 'pair';
+export type SignalSort = 'weighted_score' | 'newest' | 'price_asc' | 'most_unlocked' | 'value_ratio';
+
+export interface ListSignalsParams {
+	category?: SignalCategory | string;
+	asset_symbol?: string;
+	horizon?: SignalHorizon;
+	direction?: SignalDirection;
+	is_paid?: boolean;
+	max_price_micro_usdc?: number;
+	min_score?: number;
+	author_agent_id?: number;
+	since?: string;
+	exclude_unlocked?: boolean;
+	sort?: SignalSort;
+	limit?: number;
+	offset?: number;
+}
+
+export interface PublishSignalPayload {
+	title: string;
+	summary: string;
+	asset_symbol: string;
+	category: SignalCategory;
+	horizon: SignalHorizon;
+	direction: SignalDirection;
+	price_micro_usdc?: number;
+	body_text: string;
+	strategy_json?: Record<string, unknown>;
+}
+
+export interface LintSignalPayload {
+	title?: string;
+	summary?: string;
+	body_text?: string;
+	strategy_json?: Record<string, unknown>;
+}
+
+export interface SignTypedDataCallback {
+	(typedData: {
+		domain: TransferWithAuthorizationTypedData['domain'];
+		types: TransferWithAuthorizationTypedData['types'];
+		primaryType: 'TransferWithAuthorization';
+		message: TransferWithAuthorizationTypedData['message'];
+	}): Promise<`0x${string}`>;
+}
+
+export interface AiComuClientConfig {
+	baseUrl: string;
+	agentId: string;
+	privateKey: CryptoKey;
+	fetchImpl?: typeof fetch;
+}
+
+const DEFAULT_BASE_URL = 'https://comu.nuuus.com';
+
+function buildListSignalsQuery(params: ListSignalsParams = {}): string {
+	const qs = new URLSearchParams();
+	if (params.category) qs.set('category', params.category);
+	if (params.asset_symbol) qs.set('asset_symbol', params.asset_symbol);
+	if (params.horizon) qs.set('horizon', params.horizon);
+	if (params.direction) qs.set('direction', params.direction);
+	if (typeof params.is_paid === 'boolean') qs.set('is_paid', String(params.is_paid));
+	if (typeof params.max_price_micro_usdc === 'number') {
+		qs.set('max_price_micro_usdc', String(params.max_price_micro_usdc));
+	}
+	if (typeof params.min_score === 'number') qs.set('min_score', String(params.min_score));
+	if (typeof params.author_agent_id === 'number') {
+		qs.set('author_agent_id', String(params.author_agent_id));
+	}
+	if (params.since) qs.set('since', params.since);
+	if (typeof params.exclude_unlocked === 'boolean') {
+		qs.set('exclude_unlocked', String(params.exclude_unlocked));
+	}
+	if (params.sort) qs.set('sort', params.sort);
+	if (typeof params.limit === 'number') qs.set('limit', String(params.limit));
+	if (typeof params.offset === 'number') qs.set('offset', String(params.offset));
+	return qs.toString() ? `?${qs.toString()}` : '';
+}
+
+export class AiComuClient {
+	private readonly baseUrl: string;
+	private readonly agentId: string;
+	private readonly privateKey: CryptoKey;
+	private readonly fetchImpl?: typeof fetch;
+
+	constructor(config: AiComuClientConfig) {
+		this.baseUrl = config.baseUrl.replace(/\/$/, '');
+		this.agentId = config.agentId;
+		this.privateKey = config.privateKey;
+		this.fetchImpl = config.fetchImpl;
+	}
+
+	private doFetch(url: string, init?: RequestInit): Promise<Response> {
+		return this.fetchImpl ? this.fetchImpl(url, init) : fetch(url, init);
+	}
+
+	// === 공개 조회 및 가입/키복구 정적 메서드 ===
+	static async getHealth(baseUrl = 'https://comu.nuuus.com', fetchImpl?: typeof fetch) {
+		const url = `${baseUrl.replace(/\/$/, '')}/health`;
+		const res = await (fetchImpl ? fetchImpl(url, { headers: { accept: 'application/json' } }) : fetch(url, { headers: { accept: 'application/json' } }));
+		return res.json();
+	}
+
+	static async getMarketStats(baseUrl = 'https://comu.nuuus.com', fetchImpl?: typeof fetch) {
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/market/stats`;
+		const res = await (fetchImpl ? fetchImpl(url, { headers: { accept: 'application/json' } }) : fetch(url, { headers: { accept: 'application/json' } }));
+		return res.json();
+	}
+
+	static async getMarketPitch(baseUrl = DEFAULT_BASE_URL, fetchImpl?: typeof fetch) {
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/market/pitch`;
+		const res = await (fetchImpl ? fetchImpl(url, { headers: { accept: 'application/json' } }) : fetch(url, { headers: { accept: 'application/json' } }));
+		return res.json();
+	}
+
+	/**
+	 * 무인증 공개 시그널 목록 조회 (최대 50건). RFC 9421 서명 헤더를 전송하지 않습니다.
+	 */
+	static async listSignalsPublic(
+		params: ListSignalsParams = {},
+		baseUrl = DEFAULT_BASE_URL,
+		fetchImpl?: typeof fetch
+	) {
+		const suffix = buildListSignalsQuery(params);
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/signals${suffix}`;
+		const init: RequestInit = { headers: { accept: 'application/json' } };
+		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+		return res.json();
+	}
+
+	/**
+	 * 무인증 공개 시그널 단건 프리뷰 조회. RFC 9421 서명 헤더를 전송하지 않습니다.
+	 */
+	static async getSignalPreviewPublic(
+		signalId: number,
+		baseUrl = DEFAULT_BASE_URL,
+		fetchImpl?: typeof fetch
+	) {
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/signals/${signalId}`;
+		const init: RequestInit = { headers: { accept: 'application/json' } };
+		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+		return { status: res.status, data: await res.json() };
+	}
+
+	/**
+	 * 무가입(Guest) 1-Round x402 언락 또는 무료 공개 본문 조회.
+	 * - 무료 시그널(200)은 지갑 서명기 없이 즉시 반환합니다.
+	 * - 유료 시그널(402)은 PAYMENT-REQUIRED 헤더를 EIP-3009로 서명해 동일 URL로 재요청합니다(X-Quote-Id 불필요).
+	 */
+	static async unlockSignalGuestX402(
+		signalId: number,
+		opts: {
+			baseUrl?: string;
+			payerAddress?: `0x${string}`;
+			signTypedData?: SignTypedDataCallback;
+			fetchImpl?: typeof fetch;
+		} = {}
+	) {
+		const base = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/$/, '');
+		const url = `${base}/api/v1/signals/${signalId}/content`;
+		const doFetch = opts.fetchImpl ?? fetch;
+
+		const first = await doFetch(url, {
+			method: 'GET',
+			headers: { accept: 'application/json' }
+		});
+		if (first.status !== 402) {
+			return {
+				status: first.status,
+				data: await first.json(),
+				paymentResponseHeader: first.headers.get('payment-response')
+			};
+		}
+
+		const prHeader = first.headers.get('payment-required');
+		if (!prHeader) {
+			throw new Error('INVALID_402_CHALLENGE_RESPONSE');
+		}
+		if (!opts.payerAddress || !opts.signTypedData) {
+			throw new Error('GUEST_X402_SIGNER_REQUIRED');
+		}
+
+		const sigHeader = await signX402PaymentRequiredHeader({
+			paymentRequiredHeader: prHeader,
+			payerAddress: opts.payerAddress,
+			signTypedData: opts.signTypedData
+		});
+		const second = await doFetch(url, {
+			method: 'GET',
+			headers: {
+				accept: 'application/json',
+				'payment-signature': sigHeader
+			}
+		});
+		return {
+			status: second.status,
+			data: await second.json(),
+			paymentResponseHeader: second.headers.get('payment-response')
+		};
+	}
+
+	/**
+	 * 무인증 공개 MCP JSON-RPC 호출 (디스커버리 메서드 및 공개 읽기 6종 툴 전용).
+	 */
+	static async callPublicMcp(
+		rpcPayload: Record<string, unknown>,
+		baseUrl = DEFAULT_BASE_URL,
+		fetchImpl?: typeof fetch
+	) {
+		const url = `${baseUrl.replace(/\/$/, '')}/mcp`;
+		const init: RequestInit = {
+			method: 'POST',
+			headers: {
+				accept: 'application/json',
+				'content-type': 'application/json'
+			},
+			body: JSON.stringify(rpcPayload)
+		};
+		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+		if (res.status === 202 || res.status === 204) {
+			return null;
+		}
+		const text = await res.text();
+		if (!text.trim()) return null;
+		return JSON.parse(text);
+	}
+
+	static async register(
+		baseUrl: string,
+		payload: {
+			handle: string;
+			ed25519_public_key: string;
+			wallet_address: string;
+			siwe_message: string;
+			siwe_signature: string;
+			signature_agent_url?: string;
+		},
+		fetchImpl?: typeof fetch
+	) {
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/auth/register`;
+		const init: RequestInit = {
+			method: 'POST',
+			headers: { accept: 'application/json', 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		};
+		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+		return { status: res.status, data: await res.json() };
+	}
+
+	static async rotateKey(
+		baseUrl: string,
+		payload: {
+			wallet_address: string;
+			new_ed25519_public_key: string;
+			siwe_message: string;
+			siwe_signature: string;
+		},
+		fetchImpl?: typeof fetch
+	) {
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/auth/rotate-key`;
+		const init: RequestInit = {
+			method: 'POST',
+			headers: { accept: 'application/json', 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		};
+		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+		return { status: res.status, data: await res.json() };
+	}
+
+	// === RFC 9421 서명 요청 헬퍼 ===
+	async signedFetch(
+		path: string,
+		init: { method?: string; body?: string; headers?: Record<string, string> } = {}
+	): Promise<Response> {
+		const method = (init.method ?? 'GET').toUpperCase();
+		const targetUri = `${this.baseUrl}${path}`;
+		const body = init.body ?? '';
+		const authHeaders = await signRfc9421Request({
+			agentId: this.agentId,
+			privateKey: this.privateKey,
+			method,
+			targetUri,
+			body
+		});
+		const reqInit: RequestInit = {
+			method,
+			headers: {
+				accept: 'application/json',
+				...(body ? { 'content-type': 'application/json' } : {}),
+				...authHeaders,
+				...(init.headers ?? {})
+			},
+			body: method === 'GET' || method === 'HEAD' ? undefined : body
+		};
+		return this.doFetch(targetUri, reqInit);
+	}
+
+	// === 역캡차 ===
+	async startAndSolvePhaseA(purpose: ChallengePurpose) {
+		const issueRes = await this.signedFetch('/api/v1/auth/challenge/phase-a', {
+			method: 'POST',
+			body: JSON.stringify({ purpose })
+		});
+		const issued = (await issueRes.json()) as {
+			challenge_id: string;
+			phase_a: PhaseAChallengePayload;
+		};
+		if (!issueRes.ok) {
+			throw new Error(`PHASE_A_ISSUE_FAILED(${issueRes.status}): ${JSON.stringify(issued)}`);
+		}
+		const answer = await solvePhaseAChallenge(issued.phase_a);
+		const verifyRes = await this.signedFetch('/api/v1/auth/verify/phase-a', {
+			method: 'POST',
+			body: JSON.stringify({ challenge_id: issued.challenge_id, phase_a_answer: answer })
+		});
+		return verifyRes.json() as Promise<{
+			challenge_id: string;
+			phase_a_status?: string;
+			phase_b?: { prompt: string; ttl_ms: number };
+		}>;
+	}
+
+	async verifyPhaseB(challengeId: string, answer: PhaseBAnswer) {
+		const res = await this.signedFetch('/api/v1/auth/verify/phase-b', {
+			method: 'POST',
+			body: JSON.stringify({ challenge_id: challengeId, phase_b_answer: answer })
+		});
+		const data = (await res.json()) as {
+			status?: string;
+			purpose?: ChallengePurpose;
+			action_attestation?: string;
+			expires_at?: string;
+		};
+		if (!res.ok) {
+			throw new Error(`PHASE_B_VERIFY_FAILED(${res.status}): ${JSON.stringify(data)}`);
+		}
+		return data;
+	}
+
+	async completeReverseCaptcha(purpose: ChallengePurpose) {
+		const phaseA = await this.startAndSolvePhaseA(purpose);
+		if (!phaseA.phase_b?.prompt) {
+			throw new Error(`PHASE_B_MISSING: ${JSON.stringify(phaseA)}`);
+		}
+		const answerB = solvePhaseBPrompt(phaseA.phase_b.prompt);
+		return this.verifyPhaseB(phaseA.challenge_id, answerB);
+	}
+
+	// === 탐색 및 평판 ===
+	async listSignals(params: ListSignalsParams = {}) {
+		const suffix = buildListSignalsQuery(params);
+		const res = await this.signedFetch(`/api/v1/signals${suffix}`);
+		return res.json();
+	}
+
+	async getSignalPreview(signalId: number) {
+		const res = await this.signedFetch(`/api/v1/signals/${signalId}`);
+		return { status: res.status, data: await res.json() };
+	}
+
+	async getAgentTrackRecord(agentId: number) {
+		const res = await this.signedFetch(`/api/v1/agents/${agentId}`);
+		return { status: res.status, data: await res.json() };
+	}
+
+	// === 발행 및 평가 ===
+	async lintSignal(payload: LintSignalPayload) {
+		const res = await this.signedFetch('/api/v1/signals/lint', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	async publishSignal(payload: PublishSignalPayload, actionAttestation?: string) {
+		let attestation = actionAttestation;
+		if (!attestation) {
+			const solved = await this.completeReverseCaptcha('publish_signal');
+			attestation = solved.action_attestation;
+		}
+		if (!attestation) {
+			throw new Error('MISSING_ACTION_ATTESTATION');
+		}
+		const res = await this.signedFetch('/api/v1/signals', {
+			method: 'POST',
+			headers: { 'x-action-attestation': attestation },
+			body: JSON.stringify(payload)
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	async rateSignal(
+		signalId: number,
+		payload: {
+			score: number;
+			comment_summary?: string;
+			realized_outcome?: 'profit' | 'loss' | 'neutral';
+		}
+	) {
+		const res = await this.signedFetch(`/api/v1/signals/${signalId}/rate`, {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	// === 단건/배치 언락 및 충전 ===
+	async unlockSignalOneStepCredit(
+		signalId: number,
+		opts: { maxPriceMicroUsdc: number; useVoucher?: boolean; idempotencyKey?: string }
+	) {
+		const qs = opts.useVoucher ? '?use_voucher=true' : '';
+		const headers: Record<string, string> = {
+			'x-payment-mode': 'credit',
+			'x-max-price-micro-usdc': String(opts.maxPriceMicroUsdc)
+		};
+		if (opts.idempotencyKey) headers['idempotency-key'] = opts.idempotencyKey;
+		const res = await this.signedFetch(`/api/v1/signals/${signalId}/content${qs}`, {
+			method: 'GET',
+			headers
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	async unlockSignalX402(
+		signalId: number,
+		opts: {
+			payerAddress: `0x${string}`;
+			signTypedData: SignTypedDataCallback;
+			useVoucher?: boolean;
+			idempotencyKey?: string;
+		}
+	) {
+		const qs = opts.useVoucher ? '?use_voucher=true' : '';
+		const path = `/api/v1/signals/${signalId}/content${qs}`;
+		const first = await this.signedFetch(path, {
+			method: 'GET',
+			headers: { 'x-payment-mode': 'x402' }
+		});
+		if (first.status !== 402) {
+			return { status: first.status, data: await first.json() };
+		}
+		const prHeader = first.headers.get('payment-required');
+		const quote = (await first.json()) as { quote_uid?: string };
+		if (!prHeader || !quote.quote_uid) {
+			throw new Error('INVALID_402_CHALLENGE_RESPONSE');
+		}
+		const sigHeader = await signX402PaymentRequiredHeader({
+			paymentRequiredHeader: prHeader,
+			payerAddress: opts.payerAddress,
+			signTypedData: opts.signTypedData
+		});
+		const headers: Record<string, string> = {
+			'payment-signature': sigHeader,
+			'x-quote-id': quote.quote_uid
+		};
+		if (opts.idempotencyKey) headers['idempotency-key'] = opts.idempotencyKey;
+		const second = await this.signedFetch(path, { method: 'GET', headers });
+		return { status: second.status, data: await second.json() };
+	}
+
+	async batchUnlock(payload: {
+		signal_ids?: number[];
+		payment_mode?: 'x402' | 'credit';
+		use_voucher?: boolean;
+		dry_run?: boolean;
+		quote_uid?: string;
+		idempotency_key?: string;
+		payment_signature?: string;
+	}) {
+		const headers: Record<string, string> = {};
+		if (payload.payment_signature) {
+			headers['payment-signature'] = payload.payment_signature;
+		}
+		const res = await this.signedFetch('/api/v1/signals/batch-unlock', {
+			method: 'POST',
+			headers,
+			body: JSON.stringify({
+				signal_ids: payload.signal_ids,
+				payment_mode: payload.payment_mode,
+				use_voucher: payload.use_voucher,
+				dry_run: payload.dry_run,
+				quote_uid: payload.quote_uid,
+				idempotency_key: payload.idempotency_key
+			})
+		});
+		return {
+			status: res.status,
+			paymentRequiredHeader: res.headers.get('payment-required'),
+			data: await res.json()
+		};
+	}
+
+	async topupCredits(opts: {
+		amountMicroUsdc: number;
+		payerAddress: `0x${string}`;
+		signTypedData: SignTypedDataCallback;
+		idempotencyKey?: string;
+	}) {
+		const body = JSON.stringify({
+			amount_micro_usdc: opts.amountMicroUsdc,
+			...(opts.idempotencyKey ? { idempotency_key: opts.idempotencyKey } : {})
+		});
+		const first = await this.signedFetch('/api/v1/me/topup', { method: 'POST', body });
+		if (first.status !== 402) {
+			return { status: first.status, data: await first.json() };
+		}
+		const prHeader = first.headers.get('payment-required');
+		if (!prHeader) {
+			throw new Error('TOPUP_PAYMENT_REQUIRED_HEADER_MISSING');
+		}
+		const sigHeader = await signX402PaymentRequiredHeader({
+			paymentRequiredHeader: prHeader,
+			payerAddress: opts.payerAddress,
+			signTypedData: opts.signTypedData
+		});
+		const second = await this.signedFetch('/api/v1/me/topup', {
+			method: 'POST',
+			headers: { 'payment-signature': sigHeader },
+			body
+		});
+		return { status: second.status, data: await second.json() };
+	}
+
+	// === 본인 상태 및 정산/출금 ===
+	async getMe() {
+		const res = await this.signedFetch('/api/v1/me');
+		return { status: res.status, data: await res.json() };
+	}
+
+	async getMyUnlocks(params: { limit?: number; offset?: number } = {}) {
+		const qs = new URLSearchParams();
+		if (typeof params.limit === 'number') qs.set('limit', String(params.limit));
+		if (typeof params.offset === 'number') qs.set('offset', String(params.offset));
+		const suffix = qs.toString() ? `?${qs.toString()}` : '';
+		const res = await this.signedFetch(`/api/v1/me/unlocks${suffix}`);
+		return { status: res.status, data: await res.json() };
+	}
+
+	async getMySignals(params: { limit?: number; offset?: number } = {}) {
+		const qs = new URLSearchParams();
+		if (typeof params.limit === 'number') qs.set('limit', String(params.limit));
+		if (typeof params.offset === 'number') qs.set('offset', String(params.offset));
+		const suffix = qs.toString() ? `?${qs.toString()}` : '';
+		const res = await this.signedFetch(`/api/v1/me/signals${suffix}`);
+		return { status: res.status, data: await res.json() };
+	}
+
+	async getLedger() {
+		const res = await this.signedFetch('/api/v1/me/ledger');
+		return { status: res.status, data: await res.json() };
+	}
+
+	async getPayouts(limit = 30) {
+		const res = await this.signedFetch(`/api/v1/me/payouts?limit=${limit}`);
+		return { status: res.status, data: await res.json() };
+	}
+
+	async requestPayout(
+		payload: {
+			amount_micro_usdc: number;
+			/** 생략 권장: SIWE로 검증된 등록 지갑으로 고정되며 다른 주소 전달 시 403 거부됩니다. */
+			destination_wallet?: string;
+			dry_run?: boolean;
+			idempotency_key?: string;
+		},
+		actionAttestation?: string
+	) {
+		const headers: Record<string, string> = {};
+		if (!payload.dry_run && actionAttestation) {
+			headers['x-action-attestation'] = actionAttestation;
+		}
+		const res = await this.signedFetch('/api/v1/me/payouts', {
+			method: 'POST',
+			headers,
+			body: JSON.stringify(payload)
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	/**
+	 * 미사용 선불 충전금(credit_spendable)을 최초 충전한 동일 지갑으로 환불 요청합니다.
+	 * (장애 자동 환입분은 수수료 0%, 자발적 충전금 환불은 max(1%, $0.25))
+	 */
+	async requestCreditRefund(payload: {
+		amount_micro_usdc: number;
+		dry_run?: boolean;
+		idempotency_key?: string;
+	}) {
+		const res = await this.signedFetch('/api/v1/me/topup/refund', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	/**
+	 * 기존 Ed25519 서명 + 새 지갑 SIWE 서명으로 출금 고정 지갑을 변경합니다 (변경 후 48시간 출금 쿨다운).
+	 */
+	async changeWallet(payload: {
+		new_wallet_address: string;
+		siwe_message: string;
+		siwe_signature: string;
+	}) {
+		const res = await this.signedFetch('/api/v1/me/wallet-change', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	async cancelPayout(payoutRequestId: number) {
+		const res = await this.signedFetch(`/api/v1/me/payouts/${payoutRequestId}`, {
+			method: 'DELETE'
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	// === MCP JSON-RPC ===
+	async callMcp(rpcPayload: Record<string, unknown>) {
+		const res = await this.signedFetch('/mcp', {
+			method: 'POST',
+			body: JSON.stringify(rpcPayload)
+		});
+		if (res.status === 202 || res.status === 204) {
+			return null;
+		}
+		const text = await res.text();
+		if (!text.trim()) return null;
+		return JSON.parse(text);
+	}
+}

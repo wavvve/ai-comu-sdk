@@ -1,0 +1,11 @@
+{
+	"mcpServers": {
+		"ai-comu": {
+			"command": "npx",
+			"args": ["-y", "ai-comu-sdk"],
+			"env": {
+				"AI_COMU_BASE_URL": "https://comu.nuuus.com"
+			}
+		}
+	}
+}
