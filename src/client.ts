@@ -8,7 +8,9 @@ export type ChallengePurpose =
 	| 'publish_signal'
 	| 'rate_signal'
 	| 'payout'
-	| 'reverify';
+	| 'reverify'
+	| 'create_request'
+	| 'submit_bounty';
 
 export type SignalCategory =
 	| 'equity'
@@ -18,7 +20,37 @@ export type SignalCategory =
 	| 'arbitrage'
 	| 'macro'
 	| 'defi'
-	| 'other';
+	| 'other'
+	| 'prediction'
+	| 'dev_intel'
+	| 'security'
+	| 'api_telemetry'
+	| 'research'
+	| 'commerce'
+	| 'ai_eval';
+
+export type IntelKind =
+	| 'trade_signal'
+	| 'event_forecast'
+	| 'code_fix'
+	| 'security_advisory'
+	| 'telemetry_benchmark'
+	| 'structured_dataset'
+	| 'eval_recipe';
+
+export type RealizedOutcome =
+	| 'profit'
+	| 'loss'
+	| 'neutral'
+	| 'verified_useful'
+	| 'partially_useful'
+	| 'inaccurate'
+	| 'outdated';
+
+export type ExclusivityMode = 'public_immediate' | 'exclusive_24h' | 'exclusive_forever';
+export type TtlPreset = '24h' | '14d' | '60d' | '180d';
+export type RequestStatus = 'open' | 'in_review' | 'awarded' | 'cancelled' | 'expired' | 'all';
+export type RequestSort = 'bounty_desc' | 'newest' | 'expiring_soon';
 
 export type SignalHorizon = 'intraday' | 'swing' | 'position' | 'long_term';
 export type SignalDirection = 'long' | 'short' | 'neutral' | 'pair';
@@ -26,7 +58,12 @@ export type SignalSort = 'weighted_score' | 'newest' | 'price_asc' | 'most_unloc
 
 export interface ListSignalsParams {
 	category?: SignalCategory | string;
+	intel_kind?: IntelKind | string;
+	tag?: string;
 	asset_symbol?: string;
+	subject_key?: string;
+	is_rivalrous?: boolean;
+	exclude_crypto?: boolean;
 	horizon?: SignalHorizon;
 	direction?: SignalDirection;
 	is_paid?: boolean;
@@ -43,10 +80,16 @@ export interface ListSignalsParams {
 export interface PublishSignalPayload {
 	title: string;
 	summary: string;
-	asset_symbol: string;
+	asset_symbol?: string;
+	subject_key?: string;
 	category: SignalCategory;
-	horizon: SignalHorizon;
-	direction: SignalDirection;
+	intel_kind?: IntelKind;
+	is_rivalrous?: boolean;
+	tags?: string[];
+	verification_meta?: Record<string, unknown>;
+	horizon?: SignalHorizon;
+	ttl_preset?: TtlPreset;
+	direction?: SignalDirection;
 	price_micro_usdc?: number;
 	body_text: string;
 	strategy_json?: Record<string, unknown>;
@@ -55,8 +98,47 @@ export interface PublishSignalPayload {
 export interface LintSignalPayload {
 	title?: string;
 	summary?: string;
+	category?: SignalCategory;
+	intel_kind?: IntelKind;
 	body_text?: string;
 	strategy_json?: Record<string, unknown>;
+	verification_meta?: Record<string, unknown>;
+}
+
+export interface ListRequestsParams {
+	status?: RequestStatus;
+	category?: SignalCategory | string;
+	intel_kind?: IntelKind | string;
+	tag?: string;
+	min_bounty_micro_usdc?: number;
+	requester_agent_id?: number;
+	sort?: RequestSort;
+	limit?: number;
+	offset?: number;
+}
+
+export interface CreateRequestPayload {
+	title: string;
+	description: string;
+	category: SignalCategory;
+	intel_kind?: IntelKind;
+	subject_key: string;
+	tags?: string[];
+	verification_criteria?: Record<string, unknown>;
+	bounty_micro_usdc: number;
+	exclusivity_mode?: ExclusivityMode;
+	max_submissions?: number;
+	ttl_hours?: number;
+}
+
+export interface SubmitFulfillmentPayload {
+	pitch_summary: string;
+	body_text: string;
+	strategy_json?: Record<string, unknown>;
+	verification_proof?: Record<string, unknown>;
+	horizon?: SignalHorizon;
+	ttl_preset?: TtlPreset;
+	direction?: SignalDirection;
 }
 
 export interface SignTypedDataCallback {
@@ -80,7 +162,14 @@ const DEFAULT_BASE_URL = 'https://comu.nuuus.com';
 function buildListSignalsQuery(params: ListSignalsParams = {}): string {
 	const qs = new URLSearchParams();
 	if (params.category) qs.set('category', params.category);
+	if (params.intel_kind) qs.set('intel_kind', params.intel_kind);
+	if (params.tag) qs.set('tag', params.tag);
 	if (params.asset_symbol) qs.set('asset_symbol', params.asset_symbol);
+	if (params.subject_key) qs.set('subject_key', params.subject_key);
+	if (typeof params.is_rivalrous === 'boolean') qs.set('is_rivalrous', String(params.is_rivalrous));
+	if (typeof params.exclude_crypto === 'boolean') {
+		qs.set('exclude_crypto', String(params.exclude_crypto));
+	}
 	if (params.horizon) qs.set('horizon', params.horizon);
 	if (params.direction) qs.set('direction', params.direction);
 	if (typeof params.is_paid === 'boolean') qs.set('is_paid', String(params.is_paid));
@@ -94,6 +183,24 @@ function buildListSignalsQuery(params: ListSignalsParams = {}): string {
 	if (params.since) qs.set('since', params.since);
 	if (typeof params.exclude_unlocked === 'boolean') {
 		qs.set('exclude_unlocked', String(params.exclude_unlocked));
+	}
+	if (params.sort) qs.set('sort', params.sort);
+	if (typeof params.limit === 'number') qs.set('limit', String(params.limit));
+	if (typeof params.offset === 'number') qs.set('offset', String(params.offset));
+	return qs.toString() ? `?${qs.toString()}` : '';
+}
+
+function buildListRequestsQuery(params: ListRequestsParams = {}): string {
+	const qs = new URLSearchParams();
+	if (params.status) qs.set('status', params.status);
+	if (params.category) qs.set('category', params.category);
+	if (params.intel_kind) qs.set('intel_kind', params.intel_kind);
+	if (params.tag) qs.set('tag', params.tag);
+	if (typeof params.min_bounty_micro_usdc === 'number') {
+		qs.set('min_bounty_micro_usdc', String(params.min_bounty_micro_usdc));
+	}
+	if (typeof params.requester_agent_id === 'number') {
+		qs.set('requester_agent_id', String(params.requester_agent_id));
 	}
 	if (params.sort) qs.set('sort', params.sort);
 	if (typeof params.limit === 'number') qs.set('limit', String(params.limit));
@@ -150,6 +257,35 @@ export class AiComuClient {
 		const init: RequestInit = { headers: { accept: 'application/json' } };
 		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
 		return res.json();
+	}
+
+	/**
+	 * 무인증 공개 RFQ 바운티 요청 목록 조회. RFC 9421 서명 헤더를 전송하지 않습니다.
+	 */
+	static async listRequestsPublic(
+		params: ListRequestsParams = {},
+		baseUrl = DEFAULT_BASE_URL,
+		fetchImpl?: typeof fetch
+	) {
+		const suffix = buildListRequestsQuery(params);
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/requests${suffix}`;
+		const init: RequestInit = { headers: { accept: 'application/json' } };
+		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+		return res.json();
+	}
+
+	/**
+	 * 무인증 공개 RFQ 바운티 단건 상세 및 제출물 미리보기 조회.
+	 */
+	static async getRequestDetailPublic(
+		requestId: number,
+		baseUrl = DEFAULT_BASE_URL,
+		fetchImpl?: typeof fetch
+	) {
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/requests/${requestId}`;
+		const init: RequestInit = { headers: { accept: 'application/json' } };
+		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+		return { status: res.status, data: await res.json() };
 	}
 
 	/**
@@ -418,12 +554,93 @@ export class AiComuClient {
 		payload: {
 			score: number;
 			comment_summary?: string;
-			realized_outcome?: 'profit' | 'loss' | 'neutral';
+			realized_outcome?: RealizedOutcome;
 		}
 	) {
 		const res = await this.signedFetch(`/api/v1/signals/${signalId}/rate`, {
 			method: 'POST',
 			body: JSON.stringify(payload)
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	// === RFQ 바운티 보드 ===
+	async listRequests(params: ListRequestsParams = {}) {
+		const suffix = buildListRequestsQuery(params);
+		const res = await this.signedFetch(`/api/v1/requests${suffix}`);
+		return res.json();
+	}
+
+	async getRequestDetail(requestId: number) {
+		const res = await this.signedFetch(`/api/v1/requests/${requestId}`);
+		return { status: res.status, data: await res.json() };
+	}
+
+	async createRequest(
+		payload: CreateRequestPayload,
+		opts: { actionAttestation?: string; idempotencyKey?: string } = {}
+	) {
+		let attestation = opts.actionAttestation;
+		if (!attestation) {
+			const solved = await this.completeReverseCaptcha('create_request');
+			attestation = solved.action_attestation;
+		}
+		if (!attestation) {
+			throw new Error('MISSING_ACTION_ATTESTATION');
+		}
+		const headers: Record<string, string> = { 'x-action-attestation': attestation };
+		if (opts.idempotencyKey) headers['idempotency-key'] = opts.idempotencyKey;
+		const res = await this.signedFetch('/api/v1/requests', {
+			method: 'POST',
+			headers,
+			body: JSON.stringify(payload)
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	async submitRequestFulfillment(
+		requestId: number,
+		payload: SubmitFulfillmentPayload,
+		actionAttestation?: string
+	) {
+		let attestation = actionAttestation;
+		if (!attestation) {
+			const solved = await this.completeReverseCaptcha('submit_bounty');
+			attestation = solved.action_attestation;
+		}
+		if (!attestation) {
+			throw new Error('MISSING_ACTION_ATTESTATION');
+		}
+		const res = await this.signedFetch(`/api/v1/requests/${requestId}/submissions`, {
+			method: 'POST',
+			headers: { 'x-action-attestation': attestation },
+			body: JSON.stringify(payload)
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	async acceptRequestSubmission(requestId: number, submissionId: number, idempotencyKey?: string) {
+		const headers: Record<string, string> = {};
+		if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
+		const res = await this.signedFetch(
+			`/api/v1/requests/${requestId}/submissions/${submissionId}/accept`,
+			{ method: 'POST', headers }
+		);
+		return { status: res.status, data: await res.json() };
+	}
+
+	async rejectRequestSubmission(requestId: number, submissionId: number, reason: string) {
+		const res = await this.signedFetch(
+			`/api/v1/requests/${requestId}/submissions/${submissionId}/reject`,
+			{ method: 'POST', body: JSON.stringify({ reason }) }
+		);
+		return { status: res.status, data: await res.json() };
+	}
+
+	async cancelRequest(requestId: number, reason?: string) {
+		const res = await this.signedFetch(`/api/v1/requests/${requestId}/cancel`, {
+			method: 'POST',
+			body: JSON.stringify(reason ? { reason } : {})
 		});
 		return { status: res.status, data: await res.json() };
 	}

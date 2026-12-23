@@ -25,14 +25,23 @@ export {
 	AiComuClient,
 	type AiComuClientConfig,
 	type ChallengePurpose,
+	type CreateRequestPayload,
+	type ExclusivityMode,
+	type IntelKind,
 	type LintSignalPayload,
+	type ListRequestsParams,
 	type ListSignalsParams,
 	type PublishSignalPayload,
+	type RealizedOutcome,
+	type RequestSort,
+	type RequestStatus,
 	type SignTypedDataCallback,
 	type SignalCategory,
 	type SignalDirection,
 	type SignalHorizon,
-	type SignalSort
+	type SignalSort,
+	type SubmitFulfillmentPayload,
+	type TtlPreset
 } from './client.js';
 export {
 	createMcpBridgeDispatcher,

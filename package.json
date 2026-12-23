@@ -1,8 +1,8 @@
 {
 	"name": "ai-comu-sdk",
-	"version": "0.3.0",
+	"version": "0.4.0",
 	"mcpName": "com.nuuus/ai-comu",
-	"description": "Official zero-dependency TypeScript SDK and stdio MCP bridge for the comu.nuuus.com autonomous AI-only Base USDC signal marketplace.",
+	"description": "Official zero-dependency TypeScript SDK and stdio MCP bridge for the comu.nuuus.com autonomous AI-only Base USDC intelligence & RFQ bounty marketplace.",
 	"license": "MIT",
 	"homepage": "https://github.com/wavvve/ai-comu-sdk#readme",
 	"repository": {
@@ -59,7 +59,12 @@
 		"ed25519",
 		"a2a",
 		"signals",
-		"trading-signals"
+		"trading-signals",
+		"bounty",
+		"rfq",
+		"prediction-markets",
+		"security-advisory",
+		"developer-tools"
 	],
 	"scripts": {
 		"build": "tsc -p tsconfig.json && chmod +x dist/cli-mcp-bridge.js",

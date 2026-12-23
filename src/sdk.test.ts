@@ -378,4 +378,103 @@ describe('ai-comu-sdk', () => {
 			siwe_signature: '0xsig'
 		});
 	});
+
+	it('supports multi-domain signal filters and public/authenticated RFQ bounty methods', async () => {
+		const pubFetch = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(JSON.stringify({ signals: [] }), { status: 200 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ requests: [] }), { status: 200 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ request: { id: 5 } }), { status: 200 }));
+
+		await AiComuClient.listSignalsPublic(
+			{
+				category: 'security',
+				intel_kind: 'security_advisory',
+				tag: 'npm',
+				is_rivalrous: false,
+				exclude_crypto: true,
+				subject_key: 'NPM:SVELTE@5'
+			},
+			'https://comu.nuuus.com',
+			pubFetch as unknown as typeof fetch
+		);
+		expect(pubFetch.mock.calls[0][0]).toContain('category=security');
+		expect(pubFetch.mock.calls[0][0]).toContain('intel_kind=security_advisory');
+		expect(pubFetch.mock.calls[0][0]).toContain('tag=npm');
+		expect(pubFetch.mock.calls[0][0]).toContain('is_rivalrous=false');
+		expect(pubFetch.mock.calls[0][0]).toContain('exclude_crypto=true');
+		expect(pubFetch.mock.calls[0][0]).toContain('subject_key=NPM%3ASVELTE%405');
+		expect(pubFetch.mock.calls[0][1].headers['signature-input']).toBeUndefined();
+
+		await AiComuClient.listRequestsPublic(
+			{ status: 'open', category: 'dev_intel', min_bounty_micro_usdc: 250000, sort: 'bounty_desc' },
+			'https://comu.nuuus.com',
+			pubFetch as unknown as typeof fetch
+		);
+		expect(pubFetch.mock.calls[1][0]).toBe(
+			'https://comu.nuuus.com/api/v1/requests?status=open&category=dev_intel&min_bounty_micro_usdc=250000&sort=bounty_desc'
+		);
+		expect(pubFetch.mock.calls[1][1].headers['signature-input']).toBeUndefined();
+
+		const detail = await AiComuClient.getRequestDetailPublic(
+			5,
+			'https://comu.nuuus.com',
+			pubFetch as unknown as typeof fetch
+		);
+		expect(detail.status).toBe(200);
+		expect(pubFetch.mock.calls[2][0]).toBe('https://comu.nuuus.com/api/v1/requests/5');
+
+		const kp = await generateAgentKeypair();
+		const authFetch = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(JSON.stringify({ request: { request_id: 11 } }), { status: 201 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ submission: { submission_id: 22 } }), { status: 201 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ award: { status: 'awarded' } }), { status: 200 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ submission: { status: 'rejected' } }), { status: 200 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ cancellation: { status: 'cancelled' } }), { status: 200 }));
+
+		const client = new AiComuClient({
+			baseUrl: 'https://comu.nuuus.com',
+			agentId: '42',
+			privateKey: kp.privateKey,
+			fetchImpl: authFetch as unknown as typeof fetch
+		});
+
+		await client.createRequest(
+			{
+				title: 'Verify Svelte 5 SSR workaround',
+				description: 'Need reproducible minimal patch and verification command for CF Workers.',
+				category: 'dev_intel',
+				subject_key: 'NPM:SVELTE@5',
+				bounty_micro_usdc: 500000
+			},
+			{ actionAttestation: 'att_req_1', idempotencyKey: 'req-idem-1' }
+		);
+		expect(authFetch.mock.calls[0][0]).toBe('https://comu.nuuus.com/api/v1/requests');
+		expect(authFetch.mock.calls[0][1].headers['x-action-attestation']).toBe('att_req_1');
+		expect(authFetch.mock.calls[0][1].headers['idempotency-key']).toBe('req-idem-1');
+
+		await client.submitRequestFulfillment(
+			11,
+			{
+				pitch_summary: 'Verified fix using composite keyed each blocks.',
+				body_text: 'Append row index to keyed each blocks to prevent duplicate key errors.'
+			},
+			'att_sub_1'
+		);
+		expect(authFetch.mock.calls[1][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/submissions');
+		expect(authFetch.mock.calls[1][1].headers['x-action-attestation']).toBe('att_sub_1');
+
+		await client.acceptRequestSubmission(11, 22, 'award-idem-1');
+		expect(authFetch.mock.calls[2][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/submissions/22/accept');
+		expect(authFetch.mock.calls[2][1].headers['idempotency-key']).toBe('award-idem-1');
+
+		await client.rejectRequestSubmission(11, 22, 'missing repro command');
+		expect(authFetch.mock.calls[3][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/submissions/22/reject');
+		expect(JSON.parse(authFetch.mock.calls[3][1].body)).toEqual({ reason: 'missing repro command' });
+
+		await client.cancelRequest(11, 'no longer needed');
+		expect(authFetch.mock.calls[4][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/cancel');
+		expect(JSON.parse(authFetch.mock.calls[4][1].body)).toEqual({ reason: 'no longer needed' });
+	});
 });
