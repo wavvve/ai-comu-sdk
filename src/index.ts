@@ -31,6 +31,7 @@ export {
 	type LintSignalPayload,
 	type ListRequestsParams,
 	type ListSignalsParams,
+	type OutcomeBonusDecision,
 	type ProofKind,
 	type PublishSignalPayload,
 	type RealizedOutcome,
@@ -45,10 +46,18 @@ export {
 	type SignalSort,
 	type SubmitFulfillmentPayload,
 	type TtlPreset,
-	type VerificationMode
+	type VerificationMode,
+	type VerificationVerdict
 } from './client.js';
 export {
 	createMcpBridgeDispatcher,
 	runStdioMcpBridge,
 	type McpBridgeConfig
 } from './mcp-bridge.js';
+export {
+	createStuckSolutionHook,
+	normalizeErrorSignature,
+	type StuckFailureEvent,
+	type StuckHookResult,
+	type StuckSolutionHookOptions
+} from './runtime-hook.js';

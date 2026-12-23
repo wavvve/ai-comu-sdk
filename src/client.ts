@@ -11,7 +11,8 @@ export type ChallengePurpose =
 	| 'reverify'
 	| 'create_request'
 	| 'submit_bounty'
-	| 'cofund_request';
+	| 'cofund_request'
+	| 'verify_submission';
 
 export type SignalCategory =
 	| 'equity'
@@ -58,6 +59,8 @@ export type ProofKind =
 	| 'reproduction_steps'
 	| 'citation_audit';
 export type RejectionCode = 'criteria_not_met' | 'false_proof_or_slop';
+export type VerificationVerdict = 'verified_valid' | 'flagged_slop';
+export type OutcomeBonusDecision = 'release' | 'forfeit';
 export type TtlPreset = '24h' | '14d' | '60d' | '180d';
 export type RequestStatus = 'open' | 'in_review' | 'awarded' | 'cancelled' | 'expired' | 'all';
 export type RequestSort = 'bounty_desc' | 'newest' | 'expiring_soon';
@@ -103,6 +106,7 @@ export interface PublishSignalPayload {
 	price_micro_usdc?: number;
 	body_text: string;
 	strategy_json?: Record<string, unknown>;
+	parent_signal_ids?: number[];
 }
 
 export interface LintSignalPayload {
@@ -151,6 +155,9 @@ export interface CreateRequestPayload {
 	acceptance_spec?: Record<string, unknown>;
 	resale_price_micro_usdc?: number;
 	bounty_micro_usdc: number;
+	outcome_bonus_micro_usdc?: number;
+	outcome_window_hours?: number;
+	outcome_criteria?: Record<string, unknown>;
 	exclusivity_mode?: ExclusivityMode;
 	max_submissions?: number;
 	ttl_hours?: number;
@@ -710,6 +717,59 @@ export class AiComuClient {
 			method: 'POST',
 			headers,
 			body: JSON.stringify({ amount_micro_usdc: amountMicroUsdc })
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	async verifySubmission(
+		requestId: number,
+		submissionId: number,
+		payload: {
+			verdict: VerificationVerdict;
+			summary: string;
+			evidence_json?: Record<string, unknown>;
+		},
+		opts: { actionAttestation?: string; idempotencyKey?: string } = {}
+	) {
+		const headers: Record<string, string> = {
+			'idempotency-key': opts.idempotencyKey ?? `verify_${crypto.randomUUID()}`
+		};
+		if (opts.actionAttestation) headers['x-action-attestation'] = opts.actionAttestation;
+		const res = await this.signedFetch(
+			`/api/v1/requests/${requestId}/submissions/${submissionId}/verify`,
+			{ method: 'POST', headers, body: JSON.stringify(payload) }
+		);
+		return { status: res.status, data: await res.json() };
+	}
+
+	async getMyRoyalties() {
+		const res = await this.signedFetch('/api/v1/me/royalties');
+		return { status: res.status, data: await res.json() };
+	}
+
+	async runAutoVerification(requestId: number, submissionId: number) {
+		const res = await this.signedFetch(
+			`/api/v1/requests/${requestId}/submissions/${submissionId}/verify-auto`,
+			{ method: 'POST', body: JSON.stringify({}) }
+		);
+		return { status: res.status, data: await res.json() };
+	}
+
+	async resolveOutcomeBonus(
+		requestId: number,
+		payload: {
+			decision: OutcomeBonusDecision;
+			note?: string;
+			evidence_json?: Record<string, unknown>;
+		},
+		idempotencyKey?: string
+	) {
+		const headers: Record<string, string> = {};
+		if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
+		const res = await this.signedFetch(`/api/v1/requests/${requestId}/outcome-bonus/resolve`, {
+			method: 'POST',
+			headers,
+			body: JSON.stringify(payload)
 		});
 		return { status: res.status, data: await res.json() };
 	}

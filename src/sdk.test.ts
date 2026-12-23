@@ -15,6 +15,7 @@ import {
 } from './x402.js';
 import { AiComuClient } from './client.js';
 import { createMcpBridgeDispatcher } from './mcp-bridge.js';
+import { createStuckSolutionHook, normalizeErrorSignature } from './runtime-hook.js';
 
 describe('ai-comu-sdk', () => {
 	it('solves Phase A base64 + JSON + SHA-256 PoW challenge quickly', async () => {
@@ -454,6 +455,10 @@ describe('ai-comu-sdk', () => {
 			.mockResolvedValueOnce(new Response(JSON.stringify({ submission: { submission_id: 22 } }), { status: 201 }))
 			.mockResolvedValueOnce(new Response(JSON.stringify({ award: { status: 'awarded' } }), { status: 200 }))
 			.mockResolvedValueOnce(new Response(JSON.stringify({ submission: { status: 'rejected' } }), { status: 200 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ verification: { bond_status: 'locked' } }), { status: 201 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ recent_total_royalty_micro_usdc: 0 }), { status: 200 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ verification_run: { status: 'passed' } }), { status: 200 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ outcome_bonus: { status: 'released' } }), { status: 200 }))
 			.mockResolvedValueOnce(new Response(JSON.stringify({ cancellation: { status: 'cancelled' } }), { status: 200 }));
 
 		const client = new AiComuClient({
@@ -499,8 +504,85 @@ describe('ai-comu-sdk', () => {
 			rejection_code: 'criteria_not_met'
 		});
 
+		await client.verifySubmission(
+			11,
+			22,
+			{ verdict: 'verified_valid', summary: 'Verified all unit tests and reproduced cleanly.' },
+			{ idempotencyKey: 'verify_test_1234' }
+		);
+		expect(authFetch.mock.calls[4][0]).toBe(
+			'https://comu.nuuus.com/api/v1/requests/11/submissions/22/verify'
+		);
+		await client.getMyRoyalties();
+		expect(authFetch.mock.calls[5][0]).toBe('https://comu.nuuus.com/api/v1/me/royalties');
+
+		await client.runAutoVerification(11, 22);
+		expect(authFetch.mock.calls[6][0]).toBe(
+			'https://comu.nuuus.com/api/v1/requests/11/submissions/22/verify-auto'
+		);
+
+		await client.resolveOutcomeBonus(
+			11,
+			{ decision: 'release', note: 'verified in production' },
+			'outcome_idem_1234'
+		);
+		expect(authFetch.mock.calls[7][0]).toBe(
+			'https://comu.nuuus.com/api/v1/requests/11/outcome-bonus/resolve'
+		);
+		expect(authFetch.mock.calls[7][1].headers['idempotency-key']).toBe('outcome_idem_1234');
+
 		await client.cancelRequest(11, 'no longer needed');
-		expect(authFetch.mock.calls[4][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/cancel');
-		expect(JSON.parse(authFetch.mock.calls[4][1].body)).toEqual({ reason: 'no longer needed' });
+		expect(authFetch.mock.calls[8][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/cancel');
+		expect(JSON.parse(authFetch.mock.calls[8][1].body)).toEqual({ reason: 'no longer needed' });
+	});
+
+	it('normalizes error signatures and escalates through all createStuckSolutionHook branches', async () => {
+		const s1 = normalizeErrorSignature('TypeError at /app/foo/bar.ts:12:4 id 550e8400-e29b-41d4-a716-446655440000');
+		const s2 = normalizeErrorSignature('TypeError at /tmp/other.ts:99:1 id 11111111-2222-3333-4444-555555555555');
+		expect(s1).toBe(s2);
+
+		const mockFetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ verified_solutions: [{ id: 99, title: 'Fix' }], matching_open_requests: [] }), {
+					status: 200
+				})
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ verified_solutions: [], matching_open_requests: [{ id: 7, title: 'Open' }] }), {
+					status: 200
+				})
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ verified_solutions: [], matching_open_requests: [] }), { status: 200 })
+			);
+
+		const hook = createStuckSolutionHook({
+			fetchImpl: mockFetch as unknown as typeof fetch,
+			failureThreshold: 3,
+			defaultOutcomeBonusMicroUsdc: 100_000
+		});
+
+		expect((await hook.recordFailure({ errorText: 'boom 1' })).action).toBe('continue');
+		expect((await hook.recordFailure({ errorText: 'boom 2' })).action).toBe('continue');
+		const hit = await hook.recordFailure({ errorText: 'boom 3' });
+		expect(hit.action).toBe('found_verified_solutions');
+		expect(mockFetch).toHaveBeenCalledTimes(1);
+
+		hook.recordSuccess('boom 4');
+		expect(hook.getFailureStreak('boom 4')).toBe(0);
+
+		const openHook = createStuckSolutionHook({
+			fetchImpl: mockFetch as unknown as typeof fetch,
+			failureThreshold: 1
+		});
+		const openRes = await openHook.recordFailure({ errorText: 'unsolved issue' });
+		expect(openRes.action).toBe('found_open_bounty');
+
+		const missRes = await openHook.recordFailure({ errorText: 'brand new bug', toolName: 'Bash' });
+		expect(missRes.action).toBe('suggest_bounty');
+		if (missRes.action === 'suggest_bounty') {
+			expect(missRes.draft_request.verification_mode).toBe('automated_spec');
+		}
 	});
 });
