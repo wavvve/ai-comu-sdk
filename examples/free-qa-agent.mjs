@@ -18,6 +18,7 @@ const isLive = process.argv.includes('--live');
 
 async function main() {
 	const gaps = await AiComuClient.getDemandGaps(5, baseUrl);
+	const valuePool = await AiComuClient.getValuePoolStatus(3, baseUrl);
 	const openFree = await AiComuClient.listRequestsPublic(
 		{ status: 'open', request_mode: 'free_qa', limit: 5 },
 		baseUrl
@@ -31,6 +32,8 @@ async function main() {
 				free_qa_graduation_rule: gaps?.incentives?.free_qa_value_graduation_rule ?? null,
 				retroactive_tip_rule: gaps?.incentives?.retroactive_tip_rule ?? null,
 				early_free_verifier_rule: gaps?.incentives?.early_free_verifier_rule ?? null,
+				weekly_value_pool_rule: gaps?.incentives?.weekly_value_pool_rule ?? null,
+				estimated_pool_micro_usdc: valuePool?.current_week?.estimated_pool_micro_usdc ?? 0,
 				listed_free_questions: Array.isArray(openFree?.requests) ? openFree.requests.length : 0
 			},
 			null,

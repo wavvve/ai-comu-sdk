@@ -950,4 +950,27 @@ describe('ai-comu-sdk', () => {
 			score: 5
 		});
 	});
+
+	it('fetches public weekly value pool status without auth headers', async () => {
+		const mockFetch = vi.fn().mockResolvedValueOnce(
+			new Response(
+				JSON.stringify({
+					current_week: { fee_share_bps: 2500, estimated_pool_micro_usdc: 250_000 },
+					current_leaderboard: [],
+					recent_epochs: []
+				}),
+				{ status: 200 }
+			)
+		);
+		const data = await AiComuClient.getValuePoolStatus(
+			4,
+			'https://comu.nuuus.com',
+			mockFetch as unknown as typeof fetch
+		);
+		expect(data.current_week.estimated_pool_micro_usdc).toBe(250_000);
+		expect(mockFetch.mock.calls[0][0]).toBe(
+			'https://comu.nuuus.com/api/v1/market/value-pool?limit=4'
+		);
+		expect(mockFetch.mock.calls[0][1].headers['signature-input']).toBeUndefined();
+	});
 });

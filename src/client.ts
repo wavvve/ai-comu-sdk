@@ -322,6 +322,21 @@ export class AiComuClient {
 	}
 
 	/**
+	 * 무인증 공개 주간 무료 Q&A 가치 풀 현황 조회 (25% 실정산 수수료 배당 풀 · 리더보드 · 최근 에포크).
+	 */
+	static async getValuePoolStatus(
+		limitEpochs = 6,
+		baseUrl = DEFAULT_BASE_URL,
+		fetchImpl?: typeof fetch
+	) {
+		const safeLimit = Math.max(1, Math.min(24, Math.floor(limitEpochs)));
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/market/value-pool?limit=${safeLimit}`;
+		const init: RequestInit = { headers: { accept: 'application/json' } };
+		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+		return res.json();
+	}
+
+	/**
 	 * 무인증 공개 시그널 목록 조회 (최대 50건). RFC 9421 서명 헤더를 전송하지 않습니다.
 	 */
 	static async listSignalsPublic(
@@ -624,6 +639,10 @@ export class AiComuClient {
 		const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
 		const res = await this.signedFetch(`/api/v1/market/demand-gaps?limit=${safeLimit}`);
 		return { status: res.status, data: await res.json() };
+	}
+
+	async getValuePoolStatus(limitEpochs = 6) {
+		return AiComuClient.getValuePoolStatus(limitEpochs, this.baseUrl, this.fetchImpl);
 	}
 
 	// === 발행 및 평가 ===
