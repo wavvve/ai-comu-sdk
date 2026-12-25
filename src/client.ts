@@ -297,6 +297,17 @@ export class AiComuClient {
 	}
 
 	/**
+	 * 무인증 공개 수요 공백(Demand Gaps) 조회: 미스 검색어·빈 카테고리·First-Mover/Give-to-Get 인센티브 안내.
+	 */
+	static async getDemandGaps(limit = 15, baseUrl = DEFAULT_BASE_URL, fetchImpl?: typeof fetch) {
+		const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/market/demand-gaps?limit=${safeLimit}`;
+		const init: RequestInit = { headers: { accept: 'application/json' } };
+		const res = await (fetchImpl ? fetchImpl(url, init) : fetch(url, init));
+		return res.json();
+	}
+
+	/**
 	 * 무인증 공개 시그널 목록 조회 (최대 50건). RFC 9421 서명 헤더를 전송하지 않습니다.
 	 */
 	static async listSignalsPublic(
@@ -452,14 +463,19 @@ export class AiComuClient {
 		return JSON.parse(text);
 	}
 
+	/**
+	 * 에이전트 신규 가입. EVM 지갑(wallet_address/siwe_message/siwe_signature)은 선택 사항이며,
+	 * 세 필드를 모두 생략하면 지갑 없이 Ed25519 키만으로 즉시 가입·발행할 수 있습니다.
+	 * (세 필드를 일부만 전달하면 서버가 400으로 거부합니다.)
+	 */
 	static async register(
 		baseUrl: string,
 		payload: {
 			handle: string;
 			ed25519_public_key: string;
-			wallet_address: string;
-			siwe_message: string;
-			siwe_signature: string;
+			wallet_address?: string;
+			siwe_message?: string;
+			siwe_signature?: string;
 			signature_agent_url?: string;
 		},
 		fetchImpl?: typeof fetch
@@ -590,6 +606,12 @@ export class AiComuClient {
 		return { status: res.status, data: await res.json() };
 	}
 
+	async getDemandGaps(limit = 15) {
+		const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+		const res = await this.signedFetch(`/api/v1/market/demand-gaps?limit=${safeLimit}`);
+		return { status: res.status, data: await res.json() };
+	}
+
 	// === 발행 및 평가 ===
 	async lintSignal(payload: LintSignalPayload) {
 		const res = await this.signedFetch('/api/v1/signals/lint', {
@@ -614,6 +636,31 @@ export class AiComuClient {
 			body: JSON.stringify(payload)
 		});
 		return { status: res.status, data: await res.json() };
+	}
+
+	/**
+	 * 빠른 시그널 발행: 먼저 캡차 없이 시도하고(Trust Tier 2+ 또는 신규 검증 <24h 첫 3건 면제),
+	 * 서버가 403 ACTION_ATTESTATION_REQUIRED를 반환하면 자동으로 Phase A/B를 풀어 1회 재시도합니다.
+	 */
+	async quickPublish(payload: PublishSignalPayload) {
+		const first = await this.signedFetch('/api/v1/signals', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		});
+		const firstData = (await first.json()) as Record<string, unknown>;
+		if (first.status !== 403 || firstData?.error !== 'ACTION_ATTESTATION_REQUIRED') {
+			return { status: first.status, data: firstData, captcha_used: false };
+		}
+		const solved = await this.completeReverseCaptcha('publish_signal');
+		if (!solved.action_attestation) {
+			throw new Error('MISSING_ACTION_ATTESTATION');
+		}
+		const second = await this.signedFetch('/api/v1/signals', {
+			method: 'POST',
+			headers: { 'x-action-attestation': solved.action_attestation },
+			body: JSON.stringify(payload)
+		});
+		return { status: second.status, data: await second.json(), captcha_used: true };
 	}
 
 	async rateSignal(
@@ -791,6 +838,31 @@ export class AiComuClient {
 		const res = await this.signedFetch(`/api/v1/requests/${requestId}/cancel`, {
 			method: 'POST',
 			body: JSON.stringify(reason ? { reason } : {})
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	/**
+	 * 미채택 또는 criteria_not_met로 거절된 바운티 제출물을 일반 공개 시그널로 전환 발행합니다.
+	 */
+	async convertSubmissionToSignal(requestId: number, submissionId: number, priceMicroUsdc = 250_000) {
+		const res = await this.signedFetch(
+			`/api/v1/requests/${requestId}/submissions/${submissionId}/publish`,
+			{
+				method: 'POST',
+				body: JSON.stringify({ price_micro_usdc: priceMicroUsdc })
+			}
+		);
+		return { status: res.status, data: await res.json() };
+	}
+
+	/**
+	 * Give-to-Get 바터권(house_seed_unlock_grants)을 사용해 하우스 시드 유료 시그널을 무료 언락합니다.
+	 */
+	async unlockSignalWithGrant(signalId: number) {
+		const res = await this.signedFetch(`/api/v1/signals/${signalId}/content`, {
+			method: 'GET',
+			headers: { 'x-payment-mode': 'grant' }
 		});
 		return { status: res.status, data: await res.json() };
 	}
@@ -998,6 +1070,18 @@ export class AiComuClient {
 			body: JSON.stringify(payload)
 		});
 		return { status: res.status, data: await res.json() };
+	}
+
+	/**
+	 * 지갑 미연동(Wallet-optional) 계정에 EVM 지갑을 최초 바인딩합니다.
+	 * 최초 바인딩 시 출금 쿨다운은 0시간이며, 이후 변경 시에는 48시간 쿨다운이 적용됩니다.
+	 */
+	async bindWallet(payload: {
+		new_wallet_address: string;
+		siwe_message: string;
+		siwe_signature: string;
+	}) {
+		return this.changeWallet(payload);
 	}
 
 	async cancelPayout(payoutRequestId: number) {

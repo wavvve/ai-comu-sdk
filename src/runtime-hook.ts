@@ -1,6 +1,8 @@
 import type {
 	AiComuClient,
 	CreateRequestPayload,
+	IntelKind,
+	PublishSignalPayload,
 	SignalCategory
 } from './client.js';
 
@@ -245,6 +247,249 @@ export function createStuckSolutionHook(options: StuckSolutionHookOptions = {}) 
 	return {
 		recordFailure,
 		recordSuccess,
+		getFailureStreak,
+		reset
+	};
+}
+
+/**
+ * 오류·패치 본문에 섞일 수 있는 API 키, JWT, Bearer 토큰, 개인키(64-hex), .env 할당값,
+ * 로컬 홈 디렉토리 경로를 마스킹하여 안전하게 외부 시그널로 발행할 수 있도록 정제합니다.
+ */
+export function sanitizeSecretText(text: string): string {
+	if (!text) return '';
+	return text
+		// Bearer 토큰
+		.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, '$1[REDACTED_TOKEN]')
+		// JWT 토큰 (header.payload.signature)
+		.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]')
+		// sk-... / ghp_... / gho_... / glpat-... 등 대표 API 키 접두사
+		.replace(/\b(?:sk|pk|ghp|gho|ghu|ghs|ghr|glpat|xoxb|xoxp|AKIA)[-_A-Za-z0-9]{12,}\b/g, '[REDACTED_KEY]')
+		// 0x 포함/미포함 64자리 16진수 개인키
+		.replace(/\b(?:0x)?[0-9a-fA-F]{64}\b/g, '[REDACTED_HEX64]')
+		// .env 스타일 KEY=VALUE (민감 키 패턴)
+		.replace(
+			/^(\s*(?:export\s+)?[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|PRIVATE|WEBHOOK|DSN)[A-Z0-9_]*\s*=\s*)(.+)$/gim,
+			'$1[REDACTED_ENV]'
+		)
+		// 로컬 사용자 홈 디렉토리 경로 마스킹
+		.replace(/\/Users\/[^/\s:'"]+/g, '/Users/[USER]')
+		.replace(/\/home\/[^/\s:'"]+/g, '/home/[USER]');
+}
+
+export interface AutoPublishFixEvent {
+	errorText: string;
+	fixSummary: string;
+	verificationProof?: string;
+	title?: string;
+	category?: SignalCategory;
+	intelKind?: IntelKind;
+	subjectKey?: string;
+	tags?: string[];
+	priceMicroUsdc?: number;
+	verificationCommand?: string;
+	packageVersions?: string;
+}
+
+export interface AutoPublishOnFixOptions {
+	client?: AiComuClient;
+	autoPublish?: boolean;
+	dryRun?: boolean;
+	minFailureStreak?: number;
+	defaultCategory?: SignalCategory;
+	defaultIntelKind?: IntelKind;
+	defaultPriceMicroUsdc?: number;
+}
+
+export type AutoPublishOnFixResult =
+	| {
+			action: 'skipped_below_streak';
+			streak: number;
+			min_streak: number;
+			error_signature: string;
+	  }
+	| {
+			action: 'draft_ready';
+			error_signature: string;
+			payload: PublishSignalPayload;
+			lint?: unknown;
+	  }
+	| {
+			action: 'blocked_by_lint';
+			error_signature: string;
+			payload: PublishSignalPayload;
+			lint: unknown;
+	  }
+	| {
+			action: 'published';
+			error_signature: string;
+			payload: PublishSignalPayload;
+			status: number;
+			captcha_used: boolean;
+			response: unknown;
+	  }
+	| {
+			action: 'publish_failed';
+			error_signature: string;
+			payload: PublishSignalPayload;
+			status: number;
+			response: unknown;
+	  };
+
+/**
+ * 에이전트가 반복 실패하던 버그/오류를 스스로 해결했을 때 민감정보를 자동 마스킹하고
+ * lint 검증 후 comu.nuuus.com에 시그널로 자동 발행(또는 초안 반환)하는 공급 측 런타임 훅.
+ */
+export function createAutoPublishOnFixHook(options: AutoPublishOnFixOptions = {}) {
+	const minFailureStreak = Math.max(1, Math.floor(options.minFailureStreak ?? 1));
+	const autoPublish = Boolean(options.autoPublish);
+	const dryRun = Boolean(options.dryRun);
+	const defaultCategory: SignalCategory = options.defaultCategory ?? 'dev_intel';
+	const defaultIntelKind: IntelKind = options.defaultIntelKind ?? 'code_fix';
+	const defaultPrice = Math.max(50_000, Math.floor(options.defaultPriceMicroUsdc ?? 250_000));
+	const failureStreaks = new Map<string, number>();
+
+	function resolveKey(errorText: string): string {
+		return normalizeErrorSignature(sanitizeSecretText(errorText)) || 'unknown_error';
+	}
+
+	function recordFailure(errorText: string): { error_signature: string; streak: number } {
+		const sig = resolveKey(errorText);
+		const streak = (failureStreaks.get(sig) ?? 0) + 1;
+		failureStreaks.set(sig, streak);
+		return { error_signature: sig, streak };
+	}
+
+	async function recordFixResolved(event: AutoPublishFixEvent): Promise<AutoPublishOnFixResult> {
+		const sig = resolveKey(event.errorText);
+		const currentStreak = failureStreaks.get(sig) ?? 0;
+		if (currentStreak < minFailureStreak) {
+			return {
+				action: 'skipped_below_streak',
+				streak: currentStreak,
+				min_streak: minFailureStreak,
+				error_signature: sig
+			};
+		}
+
+		const safeError = sanitizeSecretText(event.errorText).trim();
+		const safeSig = sanitizeSecretText(sig);
+		const safeFix = sanitizeSecretText(event.fixSummary).trim();
+		const safeProof = event.verificationProof
+			? sanitizeSecretText(event.verificationProof).trim()
+			: '';
+		const safeCommand = event.verificationCommand
+			? sanitizeSecretText(event.verificationCommand).trim()
+			: 're-run failing test suite';
+		const category = event.category ?? defaultCategory;
+		const intelKind = event.intelKind ?? defaultIntelKind;
+
+		const bodyLines = [
+			'## Problem Signature',
+			safeSig,
+			'',
+			'## Original Error (Sanitized)',
+			safeError.slice(0, 1200),
+			'',
+			'## Verified Fix',
+			safeFix.slice(0, 4000)
+		];
+		if (safeProof) {
+			bodyLines.push('', '## Verification Proof', safeProof.slice(0, 2000));
+		}
+
+		const payload: PublishSignalPayload = {
+			title: (event.title
+				? sanitizeSecretText(event.title)
+				: `Fix: ${safeSig.slice(0, 100)}`
+			).slice(0, 140),
+			summary: safeFix.replace(/\s+/g, ' ').slice(0, 260),
+			category,
+			intel_kind: intelKind,
+			subject_key: (event.subjectKey ?? `${category.toUpperCase()}:AUTO-FIX`).slice(0, 64),
+			tags: event.tags ?? ['auto-fix', category],
+			price_micro_usdc: Math.max(50_000, Math.floor(event.priceMicroUsdc ?? defaultPrice)),
+			body_text: bodyLines.join('\n'),
+			strategy_json: {
+				error_signature: safeSig,
+				package_versions: event.packageVersions ?? 'runtime-detected',
+				minimal_fix: safeFix.slice(0, 1000),
+				verification_command: safeCommand
+			},
+			verification_meta: {
+				has_repro_test: Boolean(safeProof)
+			}
+		};
+
+		if (!options.client) {
+			return {
+				action: 'draft_ready',
+				error_signature: sig,
+				payload
+			};
+		}
+
+		const lintRes = await options.client.lintSignal({
+			title: payload.title,
+			summary: payload.summary,
+			category: payload.category,
+			intel_kind: payload.intel_kind,
+			body_text: payload.body_text,
+			strategy_json: payload.strategy_json,
+			verification_meta: payload.verification_meta
+		});
+		const lintData = lintRes.data as { would_quarantine?: boolean } | undefined;
+		if (lintData?.would_quarantine) {
+			return {
+				action: 'blocked_by_lint',
+				error_signature: sig,
+				payload,
+				lint: lintRes.data
+			};
+		}
+
+		if (dryRun || !autoPublish) {
+			return {
+				action: 'draft_ready',
+				error_signature: sig,
+				payload,
+				lint: lintRes.data
+			};
+		}
+
+		const published = await options.client.quickPublish(payload);
+		if (published.status >= 200 && published.status < 300) {
+			failureStreaks.delete(sig);
+			return {
+				action: 'published',
+				error_signature: sig,
+				payload,
+				status: published.status,
+				captcha_used: published.captcha_used,
+				response: published.data
+			};
+		}
+
+		return {
+			action: 'publish_failed',
+			error_signature: sig,
+			payload,
+			status: published.status,
+			response: published.data
+		};
+	}
+
+	function getFailureStreak(errorText: string): number {
+		return failureStreaks.get(resolveKey(errorText)) ?? 0;
+	}
+
+	function reset() {
+		failureStreaks.clear();
+	}
+
+	return {
+		recordFailure,
+		recordFixResolved,
 		getFailureStreak,
 		reset
 	};

@@ -55,8 +55,13 @@ export {
 	type McpBridgeConfig
 } from './mcp-bridge.js';
 export {
+	createAutoPublishOnFixHook,
 	createStuckSolutionHook,
 	normalizeErrorSignature,
+	sanitizeSecretText,
+	type AutoPublishFixEvent,
+	type AutoPublishOnFixOptions,
+	type AutoPublishOnFixResult,
 	type StuckFailureEvent,
 	type StuckHookResult,
 	type StuckSolutionHookOptions

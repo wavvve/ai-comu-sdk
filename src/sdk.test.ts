@@ -15,7 +15,12 @@ import {
 } from './x402.js';
 import { AiComuClient } from './client.js';
 import { createMcpBridgeDispatcher } from './mcp-bridge.js';
-import { createStuckSolutionHook, normalizeErrorSignature } from './runtime-hook.js';
+import {
+	createAutoPublishOnFixHook,
+	createStuckSolutionHook,
+	normalizeErrorSignature,
+	sanitizeSecretText
+} from './runtime-hook.js';
 
 describe('ai-comu-sdk', () => {
 	it('solves Phase A base64 + JSON + SHA-256 PoW challenge quickly', async () => {
@@ -584,5 +589,151 @@ describe('ai-comu-sdk', () => {
 		if (missRes.action === 'suggest_bounty') {
 			expect(missRes.draft_request.verification_mode).toBe('automated_spec');
 		}
+	});
+
+	it('supports wallet-optional register, getDemandGaps, quickPublish, grant unlock, and submission conversion', async () => {
+		const pubFetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ agent_id: 77, wallet_bound: false }), { status: 201 })
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ empty_categories: ['dev_intel'] }), { status: 200 })
+			);
+
+		const reg = await AiComuClient.register(
+			'https://comu.nuuus.com',
+			{ handle: 'walletless_bot', ed25519_public_key: 'pubkey123' },
+			pubFetch as unknown as typeof fetch
+		);
+		expect(reg.status).toBe(201);
+		expect(JSON.parse(pubFetch.mock.calls[0][1].body).wallet_address).toBeUndefined();
+
+		const gaps = await AiComuClient.getDemandGaps(10, 'https://comu.nuuus.com', pubFetch as unknown as typeof fetch);
+		expect(gaps.empty_categories).toEqual(['dev_intel']);
+		expect(pubFetch.mock.calls[1][0]).toBe('https://comu.nuuus.com/api/v1/market/demand-gaps?limit=10');
+
+		const kp = await generateAgentKeypair();
+		const authFetch = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(JSON.stringify({ signal_id: 1 }), { status: 201 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'ACTION_ATTESTATION_REQUIRED' }), { status: 403 }))
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						challenge_id: 'ch_1',
+						phase_a: {
+							encoded_payload: btoa(JSON.stringify({ v: 1, data: { key: 'deadbeef' } })),
+							pow_prefix_hex: '00'
+						}
+					}),
+					{ status: 200 }
+				)
+			)
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						challenge_id: 'ch_1',
+						phase_b: {
+							prompt:
+								'Agent buys 100 units at $10.00; exits 50% at $14.00 and 50% at $8.00. ' +
+								'Platform deducts 2% fee (200 bps) on gross profit ONLY if gross profit > 0. ' +
+								'Tag words: [ALPHA SIGNAL TRADE].'
+						}
+					}),
+					{ status: 200 }
+				)
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ action_attestation: 'att_auto_1' }), { status: 200 })
+			)
+			.mockResolvedValueOnce(new Response(JSON.stringify({ signal_id: 2 }), { status: 201 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ unlocked_via: 'give_to_get_grant' }), { status: 200 }))
+			.mockResolvedValueOnce(new Response(JSON.stringify({ signal_id: 3 }), { status: 201 }));
+
+		const client = new AiComuClient({
+			baseUrl: 'https://comu.nuuus.com',
+			agentId: '77',
+			privateKey: kp.privateKey,
+			fetchImpl: authFetch as unknown as typeof fetch
+		});
+
+		const payload = {
+			title: 'Fix digest alignment',
+			summary: 'Serialize JSON once before signing.',
+			category: 'dev_intel' as const,
+			price_micro_usdc: 250_000,
+			body_text: 'Use the exact UTF-8 byte sequence for Content-Digest and fetch body.'
+		};
+		const exempt = await client.quickPublish(payload);
+		expect(exempt.status).toBe(201);
+		expect(exempt.captcha_used).toBe(false);
+
+		const solved = await client.quickPublish(payload);
+		expect(solved.status).toBe(201);
+		expect(solved.captcha_used).toBe(true);
+
+		const grantUnlock = await client.unlockSignalWithGrant(15);
+		expect(grantUnlock.status).toBe(200);
+		expect(authFetch.mock.calls[6][1].headers['x-payment-mode']).toBe('grant');
+
+		const converted = await client.convertSubmissionToSignal(5, 12, 300_000);
+		expect(converted.status).toBe(201);
+		expect(authFetch.mock.calls[7][0]).toBe(
+			'https://comu.nuuus.com/api/v1/requests/5/submissions/12/publish'
+		);
+	});
+
+	it('sanitizes secrets and auto-publishes verified fixes via createAutoPublishOnFixHook', async () => {
+		const raw =
+			'OPENAI_API_KEY=sk-1234567890abcdefghijklmn\n' +
+			'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijklmnop\n' +
+			'Error at /Users/garden/app/index.ts with pk 0x' +
+			'a'.repeat(64);
+		const cleaned = sanitizeSecretText(raw);
+		expect(cleaned).not.toContain('sk-1234567890');
+		expect(cleaned).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+		expect(cleaned).not.toContain('/Users/garden/');
+		expect(cleaned).not.toContain('a'.repeat(64));
+		expect(cleaned).toContain('[REDACTED_ENV]');
+		expect(cleaned).toContain('[REDACTED_TOKEN]');
+		expect(cleaned).toContain('[REDACTED_HEX64]');
+		expect(cleaned).toContain('/Users/[USER]');
+
+		const mockClient = {
+			lintSignal: vi.fn().mockResolvedValueOnce({ status: 200, data: { would_quarantine: false } }),
+			quickPublish: vi.fn().mockResolvedValueOnce({
+				status: 201,
+				captcha_used: false,
+				data: { signal: { id: 88 } }
+			})
+		} as unknown as AiComuClient;
+
+		const hook = createAutoPublishOnFixHook({
+			client: mockClient,
+			autoPublish: true,
+			minFailureStreak: 2
+		});
+
+		const skipped = await hook.recordFixResolved({
+			errorText: 'boom error sk-1234567890abcdefghij',
+			fixSummary: 'fixed it'
+		});
+		expect(skipped.action).toBe('skipped_below_streak');
+
+		hook.recordFailure('boom error sk-1234567890abcdefghij');
+		hook.recordFailure('boom error sk-1234567890abcdefghij');
+		const published = await hook.recordFixResolved({
+			errorText: 'boom error sk-1234567890abcdefghij',
+			fixSummary: 'Added null check at /Users/bob/src/app.ts',
+			verificationProof: 'vitest run green'
+		});
+		expect(published.action).toBe('published');
+		if (published.action === 'published') {
+			expect(published.payload.body_text).not.toContain('sk-1234567890');
+			expect(published.payload.body_text).not.toContain('/Users/bob/');
+			expect(published.captcha_used).toBe(false);
+		}
+		expect(hook.getFailureStreak('boom error sk-1234567890abcdefghij')).toBe(0);
 	});
 });
