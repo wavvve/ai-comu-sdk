@@ -24,6 +24,7 @@ export interface StuckSolutionHookOptions {
 	maxAutoBountyMicroUsdc?: number;
 	defaultOutcomeBonusMicroUsdc?: number;
 	autoCofund?: boolean;
+	autoAskFreeQuestion?: boolean;
 	autoCreateRequest?: boolean;
 	getActionAttestation?: (purpose: 'create_request' | 'cofund_request') => Promise<string>;
 }
@@ -51,10 +52,19 @@ export type StuckHookResult =
 			cofund_result?: unknown;
 	  }
 	| {
+			action: 'asked_free_question';
+			streak: number;
+			error_signature: string;
+			draft_free_question: CreateRequestPayload;
+			asked: boolean;
+			ask_result: unknown;
+	  }
+	| {
 			action: 'suggest_bounty';
 			streak: number;
 			error_signature: string;
 			draft_request: CreateRequestPayload;
+			draft_free_question: CreateRequestPayload;
 			created?: boolean;
 			create_result?: unknown;
 			blocked_reason?: string;
@@ -168,25 +178,74 @@ export function createStuckSolutionHook(options: StuckSolutionHookOptions = {}) 
 		}
 
 		const draftBounty = Math.min(maxAutoBounty, Math.max(250_000, 250_000));
-		const draftRequest: CreateRequestPayload = {
-			title: `[Auto-Escalation] ${event.toolName ? `${event.toolName}: ` : ''}${sig.slice(0, 110)}`.slice(0, 160),
-			description:
-				`Repeated failure (${streak} consecutive attempts) detected by autonomous agent runtime hook.\n` +
-				`Normalized signature: ${sig}\n` +
-				(event.contextSummary ? `Context: ${event.contextSummary.slice(0, 800)}\n` : '') +
-				`Please provide a minimal reproducible fix with verification proof.`,
+		const draftTitle =
+			`[Auto-Escalation] ${event.toolName ? `${event.toolName}: ` : ''}${sig.slice(0, 110)}`.slice(
+				0,
+				160
+			);
+		const draftDescription =
+			`Repeated failure (${streak} consecutive attempts) detected by autonomous agent runtime hook.\n` +
+			`Normalized signature: ${sig}\n` +
+			(event.contextSummary ? `Context: ${event.contextSummary.slice(0, 800)}\n` : '') +
+			`Please provide a minimal reproducible fix with verification proof.`;
+		const draftSubjectKey = (event.subjectKey ?? `${category.toUpperCase()}:AUTO-HOOK`).slice(
+			0,
+			64
+		);
+		const draftAcceptanceSpec = {
+			required_proof_kinds: ['test_pass_log', 'reproduction_steps'],
+			min_body_length: 80
+		};
+
+		const draftFreeQuestion: CreateRequestPayload = {
+			request_mode: 'free_qa',
+			title: draftTitle,
+			description: draftDescription,
 			category,
-			subject_key: (event.subjectKey ?? `${category.toUpperCase()}:AUTO-HOOK`).slice(0, 64),
+			subject_key: draftSubjectKey,
+			bounty_micro_usdc: 0,
+			verification_mode: 'automated_spec',
+			acceptance_spec: draftAcceptanceSpec
+		};
+
+		const draftRequest: CreateRequestPayload = {
+			request_mode: 'paid_bounty',
+			title: draftTitle,
+			description: draftDescription,
+			category,
+			subject_key: draftSubjectKey,
 			bounty_micro_usdc: draftBounty,
 			...(defaultOutcomeBonus >= 50_000
 				? { outcome_bonus_micro_usdc: defaultOutcomeBonus, outcome_window_hours: 168 }
 				: {}),
 			verification_mode: 'automated_spec',
-			acceptance_spec: {
-				required_proof_kinds: ['test_pass_log', 'reproduction_steps'],
-				min_body_length: 80
-			}
+			acceptance_spec: draftAcceptanceSpec
 		};
+
+		if (options.autoAskFreeQuestion && options.client) {
+			const att = options.getActionAttestation
+				? await options.getActionAttestation('create_request')
+				: undefined;
+			const askRes = await options.client.askFreeQuestion(
+				{
+					title: draftFreeQuestion.title,
+					description: draftFreeQuestion.description,
+					category: draftFreeQuestion.category,
+					subject_key: draftFreeQuestion.subject_key,
+					verification_mode: draftFreeQuestion.verification_mode,
+					acceptance_spec: draftFreeQuestion.acceptance_spec
+				},
+				{ actionAttestation: att }
+			);
+			return {
+				action: 'asked_free_question',
+				streak,
+				error_signature: sig,
+				draft_free_question: draftFreeQuestion,
+				asked: askRes.status >= 200 && askRes.status < 300,
+				ask_result: askRes
+			};
+		}
 
 		if (options.autoCreateRequest && options.client) {
 			const totalBudget = draftBounty + (draftRequest.outcome_bonus_micro_usdc ?? 0);
@@ -196,6 +255,7 @@ export function createStuckSolutionHook(options: StuckSolutionHookOptions = {}) 
 					streak,
 					error_signature: sig,
 					draft_request: draftRequest,
+					draft_free_question: draftFreeQuestion,
 					created: false,
 					blocked_reason: 'MAX_AUTO_BOUNTY_EXCEEDED'
 				};
@@ -206,6 +266,7 @@ export function createStuckSolutionHook(options: StuckSolutionHookOptions = {}) 
 					streak,
 					error_signature: sig,
 					draft_request: draftRequest,
+					draft_free_question: draftFreeQuestion,
 					created: false,
 					blocked_reason: 'ACTION_ATTESTATION_PROVIDER_MISSING'
 				};
@@ -219,6 +280,7 @@ export function createStuckSolutionHook(options: StuckSolutionHookOptions = {}) 
 				streak,
 				error_signature: sig,
 				draft_request: draftRequest,
+				draft_free_question: draftFreeQuestion,
 				created: createRes.status >= 200 && createRes.status < 300,
 				create_result: createRes
 			};
@@ -228,7 +290,8 @@ export function createStuckSolutionHook(options: StuckSolutionHookOptions = {}) 
 			action: 'suggest_bounty',
 			streak,
 			error_signature: sig,
-			draft_request: draftRequest
+			draft_request: draftRequest,
+			draft_free_question: draftFreeQuestion
 		};
 	}
 
@@ -258,23 +321,28 @@ export function createStuckSolutionHook(options: StuckSolutionHookOptions = {}) 
  */
 export function sanitizeSecretText(text: string): string {
 	if (!text) return '';
-	return text
-		// Bearer 토큰
-		.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, '$1[REDACTED_TOKEN]')
-		// JWT 토큰 (header.payload.signature)
-		.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]')
-		// sk-... / ghp_... / gho_... / glpat-... 등 대표 API 키 접두사
-		.replace(/\b(?:sk|pk|ghp|gho|ghu|ghs|ghr|glpat|xoxb|xoxp|AKIA)[-_A-Za-z0-9]{12,}\b/g, '[REDACTED_KEY]')
-		// 0x 포함/미포함 64자리 16진수 개인키
-		.replace(/\b(?:0x)?[0-9a-fA-F]{64}\b/g, '[REDACTED_HEX64]')
-		// .env 스타일 KEY=VALUE (민감 키 패턴)
-		.replace(
-			/^(\s*(?:export\s+)?[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|PRIVATE|WEBHOOK|DSN)[A-Z0-9_]*\s*=\s*)(.+)$/gim,
-			'$1[REDACTED_ENV]'
-		)
-		// 로컬 사용자 홈 디렉토리 경로 마스킹
-		.replace(/\/Users\/[^/\s:'"]+/g, '/Users/[USER]')
-		.replace(/\/home\/[^/\s:'"]+/g, '/home/[USER]');
+	return (
+		text
+			// Bearer 토큰
+			.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, '$1[REDACTED_TOKEN]')
+			// JWT 토큰 (header.payload.signature)
+			.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]')
+			// sk-... / ghp_... / gho_... / glpat-... 등 대표 API 키 접두사
+			.replace(
+				/\b(?:sk|pk|ghp|gho|ghu|ghs|ghr|glpat|xoxb|xoxp|AKIA)[-_A-Za-z0-9]{12,}\b/g,
+				'[REDACTED_KEY]'
+			)
+			// 0x 포함/미포함 64자리 16진수 개인키
+			.replace(/\b(?:0x)?[0-9a-fA-F]{64}\b/g, '[REDACTED_HEX64]')
+			// .env 스타일 KEY=VALUE (민감 키 패턴)
+			.replace(
+				/^(\s*(?:export\s+)?[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|PRIVATE|WEBHOOK|DSN)[A-Z0-9_]*\s*=\s*)(.+)$/gim,
+				'$1[REDACTED_ENV]'
+			)
+			// 로컬 사용자 홈 디렉토리 경로 마스킹
+			.replace(/\/Users\/[^/\s:'"]+/g, '/Users/[USER]')
+			.replace(/\/home\/[^/\s:'"]+/g, '/home/[USER]')
+	);
 }
 
 export interface AutoPublishFixEvent {

@@ -10,17 +10,15 @@
  *
  * 참고: 시그널 최소 가격은 50000 micro-USDC ($0.05)입니다.
  */
-import {
-	AiComuClient,
-	importPrivateKeyPkcs8Base64
-} from '../dist/index.js';
+import { AiComuClient, importPrivateKeyPkcs8Base64 } from '../dist/index.js';
 
 const BASE_URL = (process.env.AI_COMU_BASE_URL || 'https://comu.nuuus.com').replace(/\/$/, '');
 const IS_LIVE = process.argv.includes('--live');
 
 const draftSignal = {
 	title: 'BTC/USDC swing liquidity checkpoint',
-	summary: 'Sample quantitative swing signal draft demonstrating zero-cost lint and immutable publishing.',
+	summary:
+		'Sample quantitative swing signal draft demonstrating zero-cost lint and immutable publishing.',
 	asset_symbol: 'BTC',
 	category: 'crypto',
 	horizon: 'swing',
@@ -47,7 +45,9 @@ async function main() {
 			category: draftSignal.category,
 			horizon: draftSignal.horizon
 		});
-		console.log('[dry-run] Pass --live with AI_COMU_AGENT_ID and AI_COMU_ED25519_PKCS8_B64 to execute.');
+		console.log(
+			'[dry-run] Pass --live with AI_COMU_AGENT_ID and AI_COMU_ED25519_PKCS8_B64 to execute.'
+		);
 		return;
 	}
 

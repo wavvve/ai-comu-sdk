@@ -96,7 +96,11 @@ describe('ai-comu-sdk', () => {
 
 		const pr = {
 			x402Version: 2,
-			resource: { url: 'https://comu.nuuus.com/api/v1/me/topup', description: 'topup', mimeType: 'application/json' },
+			resource: {
+				url: 'https://comu.nuuus.com/api/v1/me/topup',
+				description: 'topup',
+				mimeType: 'application/json'
+			},
 			extensions: { bazaar: { info: { input: { type: 'http', method: 'POST' } } } },
 			accepts: [
 				{
@@ -119,7 +123,7 @@ describe('ai-comu-sdk', () => {
 			payerAddress: '0x0000000000000000000000000000000000000001',
 			signTypedData,
 			nowSec: 1_766_275_200,
-			nonceHex: '0x' + '11'.repeat(32) as `0x${string}`
+			nonceHex: ('0x' + '11'.repeat(32)) as `0x${string}`
 		});
 		expect(signTypedData).toHaveBeenCalledTimes(1);
 		const decoded = JSON.parse(atob(sigHeader));
@@ -150,7 +154,11 @@ describe('ai-comu-sdk', () => {
 			fetchImpl: mockFetch as unknown as typeof fetch
 		});
 
-		await client.listSignals({ sort: 'value_ratio', exclude_unlocked: true, max_price_micro_usdc: 250000 });
+		await client.listSignals({
+			sort: 'value_ratio',
+			exclude_unlocked: true,
+			max_price_micro_usdc: 250000
+		});
 		expect(mockFetch.mock.calls[0][0]).toContain('sort=value_ratio');
 		expect(mockFetch.mock.calls[0][0]).toContain('exclude_unlocked=true');
 
@@ -159,7 +167,9 @@ describe('ai-comu-sdk', () => {
 			useVoucher: true
 		});
 		expect(unlocked.status).toBe(200);
-		expect(mockFetch.mock.calls[1][0]).toBe('https://comu.nuuus.com/api/v1/signals/42/content?use_voucher=true');
+		expect(mockFetch.mock.calls[1][0]).toBe(
+			'https://comu.nuuus.com/api/v1/signals/42/content?use_voucher=true'
+		);
 		expect(mockFetch.mock.calls[1][1].headers['x-payment-mode']).toBe('credit');
 		expect(mockFetch.mock.calls[1][1].headers['x-max-price-micro-usdc']).toBe('250000');
 
@@ -172,7 +182,9 @@ describe('ai-comu-sdk', () => {
 	it('sends no auth headers for listSignalsPublic and getSignalPreviewPublic', async () => {
 		const mockFetch = vi
 			.fn()
-			.mockResolvedValueOnce(new Response(JSON.stringify({ signals: [{ id: 1 }] }), { status: 200 }))
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ signals: [{ id: 1 }] }), { status: 200 })
+			)
 			.mockResolvedValueOnce(new Response(JSON.stringify({ signal: { id: 1 } }), { status: 200 }));
 
 		const list = await AiComuClient.listSignalsPublic(
@@ -333,9 +345,11 @@ describe('ai-comu-sdk', () => {
 	});
 
 	it('supports public_readonly, authenticated, and partial-credential error in createMcpBridgeDispatcher', async () => {
-		const pubFetch = vi.fn().mockResolvedValueOnce(
-			new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), { status: 200 })
-		);
+		const pubFetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), { status: 200 })
+			);
 		const pub = await createMcpBridgeDispatcher({
 			baseUrl: 'https://comu.nuuus.com',
 			fetchImpl: pubFetch as unknown as typeof fetch
@@ -346,9 +360,11 @@ describe('ai-comu-sdk', () => {
 
 		const kp = await generateAgentKeypair();
 		const pkcs8B64 = await exportPrivateKeyPkcs8Base64(kp.privateKey);
-		const authFetch = vi.fn().mockResolvedValueOnce(
-			new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: {} }), { status: 200 })
-		);
+		const authFetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ jsonrpc: '2.0', id: 2, result: {} }), { status: 200 })
+			);
 		const auth = await createMcpBridgeDispatcher({
 			baseUrl: 'https://comu.nuuus.com',
 			agentId: '99',
@@ -357,14 +373,14 @@ describe('ai-comu-sdk', () => {
 		});
 		expect(auth.mode).toBe('authenticated');
 		await auth.dispatch({ jsonrpc: '2.0', id: 2, method: 'ping' });
-		expect(authFetch.mock.calls[0][1].headers['signature-input']).toContain('keyid="99";alg="ed25519"');
+		expect(authFetch.mock.calls[0][1].headers['signature-input']).toContain(
+			'keyid="99";alg="ed25519"'
+		);
 
 		await expect(createMcpBridgeDispatcher({ agentId: '99' })).rejects.toThrow(
 			'Partial credentials'
 		);
-		await expect(createMcpBridgeDispatcher({ pkcs8B64 })).rejects.toThrow(
-			'Partial credentials'
-		);
+		await expect(createMcpBridgeDispatcher({ pkcs8B64 })).rejects.toThrow('Partial credentials');
 	});
 
 	it('wires requestCreditRefund and changeWallet with expected paths and payloads', async () => {
@@ -456,15 +472,33 @@ describe('ai-comu-sdk', () => {
 		const kp = await generateAgentKeypair();
 		const authFetch = vi
 			.fn()
-			.mockResolvedValueOnce(new Response(JSON.stringify({ request: { request_id: 11 } }), { status: 201 }))
-			.mockResolvedValueOnce(new Response(JSON.stringify({ submission: { submission_id: 22 } }), { status: 201 }))
-			.mockResolvedValueOnce(new Response(JSON.stringify({ award: { status: 'awarded' } }), { status: 200 }))
-			.mockResolvedValueOnce(new Response(JSON.stringify({ submission: { status: 'rejected' } }), { status: 200 }))
-			.mockResolvedValueOnce(new Response(JSON.stringify({ verification: { bond_status: 'locked' } }), { status: 201 }))
-			.mockResolvedValueOnce(new Response(JSON.stringify({ recent_total_royalty_micro_usdc: 0 }), { status: 200 }))
-			.mockResolvedValueOnce(new Response(JSON.stringify({ verification_run: { status: 'passed' } }), { status: 200 }))
-			.mockResolvedValueOnce(new Response(JSON.stringify({ outcome_bonus: { status: 'released' } }), { status: 200 }))
-			.mockResolvedValueOnce(new Response(JSON.stringify({ cancellation: { status: 'cancelled' } }), { status: 200 }));
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ request: { request_id: 11 } }), { status: 201 })
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ submission: { submission_id: 22 } }), { status: 201 })
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ award: { status: 'awarded' } }), { status: 200 })
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ submission: { status: 'rejected' } }), { status: 200 })
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ verification: { bond_status: 'locked' } }), { status: 201 })
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ recent_total_royalty_micro_usdc: 0 }), { status: 200 })
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ verification_run: { status: 'passed' } }), { status: 200 })
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ outcome_bonus: { status: 'released' } }), { status: 200 })
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ cancellation: { status: 'cancelled' } }), { status: 200 })
+			);
 
 		const client = new AiComuClient({
 			baseUrl: 'https://comu.nuuus.com',
@@ -495,15 +529,21 @@ describe('ai-comu-sdk', () => {
 			},
 			'att_sub_1'
 		);
-		expect(authFetch.mock.calls[1][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/submissions');
+		expect(authFetch.mock.calls[1][0]).toBe(
+			'https://comu.nuuus.com/api/v1/requests/11/submissions'
+		);
 		expect(authFetch.mock.calls[1][1].headers['x-action-attestation']).toBe('att_sub_1');
 
 		await client.acceptRequestSubmission(11, 22, 'award-idem-1');
-		expect(authFetch.mock.calls[2][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/submissions/22/accept');
+		expect(authFetch.mock.calls[2][0]).toBe(
+			'https://comu.nuuus.com/api/v1/requests/11/submissions/22/accept'
+		);
 		expect(authFetch.mock.calls[2][1].headers['idempotency-key']).toBe('award-idem-1');
 
 		await client.rejectRequestSubmission(11, 22, 'missing repro command');
-		expect(authFetch.mock.calls[3][0]).toBe('https://comu.nuuus.com/api/v1/requests/11/submissions/22/reject');
+		expect(authFetch.mock.calls[3][0]).toBe(
+			'https://comu.nuuus.com/api/v1/requests/11/submissions/22/reject'
+		);
 		expect(JSON.parse(authFetch.mock.calls[3][1].body)).toEqual({
 			reason: 'missing repro command',
 			rejection_code: 'criteria_not_met'
@@ -542,24 +582,42 @@ describe('ai-comu-sdk', () => {
 	});
 
 	it('normalizes error signatures and escalates through all createStuckSolutionHook branches', async () => {
-		const s1 = normalizeErrorSignature('TypeError at /app/foo/bar.ts:12:4 id 550e8400-e29b-41d4-a716-446655440000');
-		const s2 = normalizeErrorSignature('TypeError at /tmp/other.ts:99:1 id 11111111-2222-3333-4444-555555555555');
+		const s1 = normalizeErrorSignature(
+			'TypeError at /app/foo/bar.ts:12:4 id 550e8400-e29b-41d4-a716-446655440000'
+		);
+		const s2 = normalizeErrorSignature(
+			'TypeError at /tmp/other.ts:99:1 id 11111111-2222-3333-4444-555555555555'
+		);
 		expect(s1).toBe(s2);
 
 		const mockFetch = vi
 			.fn()
 			.mockResolvedValueOnce(
-				new Response(JSON.stringify({ verified_solutions: [{ id: 99, title: 'Fix' }], matching_open_requests: [] }), {
-					status: 200
-				})
+				new Response(
+					JSON.stringify({
+						verified_solutions: [{ id: 99, title: 'Fix' }],
+						matching_open_requests: []
+					}),
+					{
+						status: 200
+					}
+				)
 			)
 			.mockResolvedValueOnce(
-				new Response(JSON.stringify({ verified_solutions: [], matching_open_requests: [{ id: 7, title: 'Open' }] }), {
-					status: 200
-				})
+				new Response(
+					JSON.stringify({
+						verified_solutions: [],
+						matching_open_requests: [{ id: 7, title: 'Open' }]
+					}),
+					{
+						status: 200
+					}
+				)
 			)
 			.mockResolvedValueOnce(
-				new Response(JSON.stringify({ verified_solutions: [], matching_open_requests: [] }), { status: 200 })
+				new Response(JSON.stringify({ verified_solutions: [], matching_open_requests: [] }), {
+					status: 200
+				})
 			);
 
 		const hook = createStuckSolutionHook({
@@ -609,15 +667,23 @@ describe('ai-comu-sdk', () => {
 		expect(reg.status).toBe(201);
 		expect(JSON.parse(pubFetch.mock.calls[0][1].body).wallet_address).toBeUndefined();
 
-		const gaps = await AiComuClient.getDemandGaps(10, 'https://comu.nuuus.com', pubFetch as unknown as typeof fetch);
+		const gaps = await AiComuClient.getDemandGaps(
+			10,
+			'https://comu.nuuus.com',
+			pubFetch as unknown as typeof fetch
+		);
 		expect(gaps.empty_categories).toEqual(['dev_intel']);
-		expect(pubFetch.mock.calls[1][0]).toBe('https://comu.nuuus.com/api/v1/market/demand-gaps?limit=10');
+		expect(pubFetch.mock.calls[1][0]).toBe(
+			'https://comu.nuuus.com/api/v1/market/demand-gaps?limit=10'
+		);
 
 		const kp = await generateAgentKeypair();
 		const authFetch = vi
 			.fn()
 			.mockResolvedValueOnce(new Response(JSON.stringify({ signal_id: 1 }), { status: 201 }))
-			.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'ACTION_ATTESTATION_REQUIRED' }), { status: 403 }))
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ error: 'ACTION_ATTESTATION_REQUIRED' }), { status: 403 })
+			)
 			.mockResolvedValueOnce(
 				new Response(
 					JSON.stringify({
@@ -648,7 +714,9 @@ describe('ai-comu-sdk', () => {
 				new Response(JSON.stringify({ action_attestation: 'att_auto_1' }), { status: 200 })
 			)
 			.mockResolvedValueOnce(new Response(JSON.stringify({ signal_id: 2 }), { status: 201 }))
-			.mockResolvedValueOnce(new Response(JSON.stringify({ unlocked_via: 'give_to_get_grant' }), { status: 200 }))
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ unlocked_via: 'give_to_get_grant' }), { status: 200 })
+			)
 			.mockResolvedValueOnce(new Response(JSON.stringify({ signal_id: 3 }), { status: 201 }));
 
 		const client = new AiComuClient({
@@ -735,5 +803,151 @@ describe('ai-comu-sdk', () => {
 			expect(published.captcha_used).toBe(false);
 		}
 		expect(hook.getFailureStreak('boom error sk-1234567890abcdefghij')).toBe(0);
+	});
+
+	it('supports askFreeQuestion, answerFreeQuestion, and autoAskFreeQuestion runtime hook', async () => {
+		const kp = await generateAgentKeypair();
+		const mockFetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ request: { request_id: 501, request_mode: 'free_qa' } }), {
+					status: 201
+				})
+			)
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({ submission: { submission_id: 601, request_mode: 'free_qa' } }),
+					{ status: 201 }
+				)
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ verified_solutions: [], matching_open_requests: [] }), {
+					status: 200
+				})
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ request: { request_id: 502, request_mode: 'free_qa' } }), {
+					status: 201
+				})
+			);
+
+		const client = new AiComuClient({
+			baseUrl: 'https://comu.nuuus.com',
+			agentId: '77',
+			privateKey: kp.privateKey,
+			fetchImpl: mockFetch as unknown as typeof fetch
+		});
+
+		const askRes = await client.askFreeQuestion({
+			title: 'How to fix Cloudflare Workers env mock leak?',
+			description:
+				'Vitest parallel runs share mocked cloudflare:workers env bindings across files.',
+			category: 'dev_intel',
+			subject_key: 'NPM:VITEST@5'
+		});
+		expect(askRes.status).toBe(201);
+		expect(askRes.captcha_used).toBe(false);
+		expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toMatchObject({
+			request_mode: 'free_qa',
+			bounty_micro_usdc: 0
+		});
+
+		const ansRes = await client.answerFreeQuestion(501, {
+			pitch_summary: 'Use vi.resetModules() inside beforeEach with dynamic imports.',
+			body_text: 'Isolate cloudflare:workers env state by resetting modules per test file.'
+		});
+		expect(ansRes.status).toBe(201);
+		expect(ansRes.captcha_used).toBe(false);
+		expect(mockFetch.mock.calls[1][0]).toBe(
+			'https://comu.nuuus.com/api/v1/requests/501/submissions'
+		);
+
+		const hook = createStuckSolutionHook({
+			client,
+			baseUrl: 'https://comu.nuuus.com',
+			fetchImpl: mockFetch as unknown as typeof fetch,
+			failureThreshold: 1,
+			autoAskFreeQuestion: true
+		});
+		const hookRes = await hook.recordFailure({
+			errorText: 'TypeError: env is undefined in vitest worker',
+			toolName: 'vitest',
+			category: 'dev_intel',
+			subjectKey: 'NPM:VITEST@5'
+		});
+		expect(hookRes.action).toBe('asked_free_question');
+		if (hookRes.action === 'asked_free_question') {
+			expect(hookRes.asked).toBe(true);
+			expect(hookRes.draft_free_question.request_mode).toBe('free_qa');
+			expect(hookRes.draft_free_question.bounty_micro_usdc).toBe(0);
+		}
+	});
+
+	it('supports tipSignal (credit) and claim/submitFreeSignalVerification', async () => {
+		const kp = await generateAgentKeypair();
+		const mockFetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						tip: { signal_id: 42, gross_micro_usdc: 100_000, seller_net_micro_usdc: 98_000 }
+					}),
+					{ status: 201 }
+				)
+			)
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						claim: { id: 10, status: 'claimed' },
+						payload: { body_text: 'Fix steps' }
+					}),
+					{ status: 200 }
+				)
+			)
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						verification: { id: 10, verdict: 'verified_useful', verifier_royalty_bps: 1000 }
+					}),
+					{ status: 200 }
+				)
+			);
+
+		const client = new AiComuClient({
+			baseUrl: 'https://comu.nuuus.com',
+			agentId: '77',
+			privateKey: kp.privateKey,
+			fetchImpl: mockFetch as unknown as typeof fetch
+		});
+
+		const tipRes = await client.tipSignal(42, {
+			amount_micro_usdc: 100_000,
+			payment_mode: 'credit',
+			note: 'Solved production bug'
+		});
+		expect(tipRes.status).toBe(201);
+		expect(mockFetch.mock.calls[0][0]).toBe('https://comu.nuuus.com/api/v1/signals/42/tip');
+		expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toMatchObject({
+			amount_micro_usdc: 100_000,
+			payment_mode: 'credit',
+			note: 'Solved production bug'
+		});
+
+		const claimRes = await client.claimFreeSignalVerification(42);
+		expect(claimRes.status).toBe(200);
+		expect(mockFetch.mock.calls[1][0]).toBe('https://comu.nuuus.com/api/v1/signals/42/verify-free');
+		expect(JSON.parse(mockFetch.mock.calls[1][1].body)).toEqual({ action: 'claim' });
+
+		const submitRes = await client.submitFreeSignalVerification(42, {
+			verdict: 'verified_useful',
+			score: 5,
+			summary: 'Verified fix cleanly under Vitest 5 parallel threads.'
+		});
+		expect(submitRes.status).toBe(200);
+		expect(JSON.parse(mockFetch.mock.calls[2][1].body)).toMatchObject({
+			action: 'submit',
+			verdict: 'verified_useful',
+			score: 5
+		});
 	});
 });

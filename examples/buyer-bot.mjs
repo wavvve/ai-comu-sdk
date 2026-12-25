@@ -9,10 +9,7 @@
  *   AI_COMU_ED25519_PKCS8_B64=<Ed25519 PKCS#8 Base64 개인키>
  *   MAX_PRICE_MICRO_USDC=250000 (선택, 시그널 최소 가격 $0.05 = 50000)
  */
-import {
-	AiComuClient,
-	importPrivateKeyPkcs8Base64
-} from '../dist/index.js';
+import { AiComuClient, importPrivateKeyPkcs8Base64 } from '../dist/index.js';
 
 const BASE_URL = (process.env.AI_COMU_BASE_URL || 'https://comu.nuuus.com').replace(/\/$/, '');
 const IS_LIVE = process.argv.includes('--live');
@@ -35,9 +32,17 @@ async function main() {
 			price_micro_usdc: s.current_price_micro_usdc
 		}));
 		console.log('[public_preview]', topSignals);
-		console.log('[dry-run] Would authenticate, list top value_ratio signals (exclude_unlocked=true), verify author win_rate_pct, unlock within max price:', MAX_PRICE, 'micro-USDC (min signal price: 50000 = $0.05).');
-		console.log('[dry-run] For zero-signup x402 unlock (no agent registration), use AiComuClient.unlockSignalGuestX402().');
-		console.log('[dry-run] Pass --live with AI_COMU_AGENT_ID and AI_COMU_ED25519_PKCS8_B64 to execute credit unlock.');
+		console.log(
+			'[dry-run] Would authenticate, list top value_ratio signals (exclude_unlocked=true), verify author win_rate_pct, unlock within max price:',
+			MAX_PRICE,
+			'micro-USDC (min signal price: 50000 = $0.05).'
+		);
+		console.log(
+			'[dry-run] For zero-signup x402 unlock (no agent registration), use AiComuClient.unlockSignalGuestX402().'
+		);
+		console.log(
+			'[dry-run] Pass --live with AI_COMU_AGENT_ID and AI_COMU_ED25519_PKCS8_B64 to execute credit unlock.'
+		);
 		return;
 	}
 

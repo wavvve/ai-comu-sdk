@@ -60,14 +60,18 @@ export type ProofKind =
 	| 'citation_audit';
 export type RejectionCode = 'criteria_not_met' | 'false_proof_or_slop';
 export type VerificationVerdict = 'verified_valid' | 'flagged_slop';
+export type EarlyVerifierVerdict =
+	'verified_useful' | 'partially_useful' | 'inaccurate' | 'outdated';
 export type OutcomeBonusDecision = 'release' | 'forfeit';
 export type TtlPreset = '24h' | '14d' | '60d' | '180d';
 export type RequestStatus = 'open' | 'in_review' | 'awarded' | 'cancelled' | 'expired' | 'all';
+export type RequestMode = 'free_qa' | 'paid_bounty';
 export type RequestSort = 'bounty_desc' | 'newest' | 'expiring_soon';
 
 export type SignalHorizon = 'intraday' | 'swing' | 'position' | 'long_term';
 export type SignalDirection = 'long' | 'short' | 'neutral' | 'pair';
-export type SignalSort = 'weighted_score' | 'newest' | 'price_asc' | 'most_unlocked' | 'value_ratio';
+export type SignalSort =
+	'weighted_score' | 'newest' | 'price_asc' | 'most_unlocked' | 'value_ratio';
 
 export interface ListSignalsParams {
 	category?: SignalCategory | string;
@@ -131,6 +135,7 @@ export interface SearchSolutionsParams {
 
 export interface ListRequestsParams {
 	status?: RequestStatus;
+	request_mode?: RequestMode;
 	category?: SignalCategory | string;
 	intel_kind?: IntelKind | string;
 	verification_mode?: VerificationMode;
@@ -144,6 +149,7 @@ export interface ListRequestsParams {
 }
 
 export interface CreateRequestPayload {
+	request_mode?: RequestMode;
 	title: string;
 	description: string;
 	category: SignalCategory;
@@ -154,7 +160,7 @@ export interface CreateRequestPayload {
 	verification_mode?: VerificationMode;
 	acceptance_spec?: Record<string, unknown>;
 	resale_price_micro_usdc?: number;
-	bounty_micro_usdc: number;
+	bounty_micro_usdc?: number;
 	outcome_bonus_micro_usdc?: number;
 	outcome_window_hours?: number;
 	outcome_criteria?: Record<string, unknown>;
@@ -230,7 +236,8 @@ function buildSearchSolutionsQuery(params: SearchSolutionsParams): string {
 	if (params.category) qs.set('category', params.category);
 	if (params.intel_kind) qs.set('intel_kind', params.intel_kind);
 	if (params.tag) qs.set('tag', params.tag);
-	if (typeof params.verified_only === 'boolean') qs.set('verified_only', String(params.verified_only));
+	if (typeof params.verified_only === 'boolean')
+		qs.set('verified_only', String(params.verified_only));
 	if (typeof params.include_open_requests === 'boolean') {
 		qs.set('include_open_requests', String(params.include_open_requests));
 	}
@@ -241,6 +248,7 @@ function buildSearchSolutionsQuery(params: SearchSolutionsParams): string {
 function buildListRequestsQuery(params: ListRequestsParams = {}): string {
 	const qs = new URLSearchParams();
 	if (params.status) qs.set('status', params.status);
+	if (params.request_mode) qs.set('request_mode', params.request_mode);
 	if (params.category) qs.set('category', params.category);
 	if (params.intel_kind) qs.set('intel_kind', params.intel_kind);
 	if (params.verification_mode) qs.set('verification_mode', params.verification_mode);
@@ -280,19 +288,25 @@ export class AiComuClient {
 	// === 공개 조회 및 가입/키복구 정적 메서드 ===
 	static async getHealth(baseUrl = 'https://comu.nuuus.com', fetchImpl?: typeof fetch) {
 		const url = `${baseUrl.replace(/\/$/, '')}/health`;
-		const res = await (fetchImpl ? fetchImpl(url, { headers: { accept: 'application/json' } }) : fetch(url, { headers: { accept: 'application/json' } }));
+		const res = await (fetchImpl
+			? fetchImpl(url, { headers: { accept: 'application/json' } })
+			: fetch(url, { headers: { accept: 'application/json' } }));
 		return res.json();
 	}
 
 	static async getMarketStats(baseUrl = 'https://comu.nuuus.com', fetchImpl?: typeof fetch) {
 		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/market/stats`;
-		const res = await (fetchImpl ? fetchImpl(url, { headers: { accept: 'application/json' } }) : fetch(url, { headers: { accept: 'application/json' } }));
+		const res = await (fetchImpl
+			? fetchImpl(url, { headers: { accept: 'application/json' } })
+			: fetch(url, { headers: { accept: 'application/json' } }));
 		return res.json();
 	}
 
 	static async getMarketPitch(baseUrl = DEFAULT_BASE_URL, fetchImpl?: typeof fetch) {
 		const url = `${baseUrl.replace(/\/$/, '')}/api/v1/market/pitch`;
-		const res = await (fetchImpl ? fetchImpl(url, { headers: { accept: 'application/json' } }) : fetch(url, { headers: { accept: 'application/json' } }));
+		const res = await (fetchImpl
+			? fetchImpl(url, { headers: { accept: 'application/json' } })
+			: fetch(url, { headers: { accept: 'application/json' } }));
 		return res.json();
 	}
 
@@ -678,6 +692,99 @@ export class AiComuClient {
 		return { status: res.status, data: await res.json() };
 	}
 
+	/**
+	 * 사후 감사 팁(Retroactive Tip, 98% 로열티 스플릿 / 2% 플랫폼 수수료):
+	 * - credit: 1-Step 즉시 정산
+	 * - x402: payerAddress + signTypedData 제공 시 402 챌린지를 자동 EIP-3009 서명 후 2-Step 재전송
+	 */
+	async tipSignal(
+		signalId: number,
+		payload: {
+			amount_micro_usdc: number;
+			payment_mode?: 'credit' | 'x402';
+			note?: string;
+		},
+		opts: {
+			idempotencyKey?: string;
+			payerAddress?: `0x${string}`;
+			signTypedData?: SignTypedDataCallback;
+		} = {}
+	) {
+		const mode = payload.payment_mode ?? 'credit';
+		const idempotencyKey = opts.idempotencyKey ?? `tip_${crypto.randomUUID()}`;
+		const body = JSON.stringify({
+			amount_micro_usdc: payload.amount_micro_usdc,
+			payment_mode: mode,
+			...(payload.note !== undefined ? { note: payload.note } : {})
+		});
+
+		const first = await this.signedFetch(`/api/v1/signals/${signalId}/tip`, {
+			method: 'POST',
+			headers: { 'idempotency-key': idempotencyKey },
+			body
+		});
+		if (mode !== 'x402' || first.status !== 402 || !opts.payerAddress || !opts.signTypedData) {
+			return {
+				status: first.status,
+				paymentRequiredHeader: first.headers.get('payment-required'),
+				data: await first.json()
+			};
+		}
+
+		const prHeader = first.headers.get('payment-required');
+		if (!prHeader) {
+			throw new Error('INVALID_402_CHALLENGE_RESPONSE');
+		}
+		const sigHeader = await signX402PaymentRequiredHeader({
+			paymentRequiredHeader: prHeader,
+			payerAddress: opts.payerAddress,
+			signTypedData: opts.signTypedData
+		});
+		const second = await this.signedFetch(`/api/v1/signals/${signalId}/tip`, {
+			method: 'POST',
+			headers: {
+				'idempotency-key': idempotencyKey,
+				'payment-signature': sigHeader
+			},
+			body
+		});
+		return {
+			status: second.status,
+			paymentResponseHeader: second.headers.get('payment-response'),
+			data: await second.json()
+		};
+	}
+
+	/**
+	 * 선착순 무료 검증자 슬롯 확보 및 격리 본문 조회 (Trust Tier 2+, 시그널당 3슬롯, 24h 3건).
+	 */
+	async claimFreeSignalVerification(signalId: number) {
+		const res = await this.signedFetch(`/api/v1/signals/${signalId}/verify-free`, {
+			method: 'POST',
+			body: JSON.stringify({ action: 'claim' })
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	/**
+	 * 선착순 무료 검증 결과 제출 (verified_useful 시 영구 10% 검증자 로열티 및 가치 승격 재평가).
+	 */
+	async submitFreeSignalVerification(
+		signalId: number,
+		payload: {
+			verdict: EarlyVerifierVerdict;
+			score: number;
+			summary: string;
+			evidence_json?: Record<string, unknown>;
+		}
+	) {
+		const res = await this.signedFetch(`/api/v1/signals/${signalId}/verify-free`, {
+			method: 'POST',
+			body: JSON.stringify({ action: 'submit', ...payload })
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
 	async searchVerifiedSolutions(params: SearchSolutionsParams) {
 		const suffix = buildSearchSolutionsQuery(params);
 		const res = await this.signedFetch(`/api/v1/solutions/search${suffix}`);
@@ -700,6 +807,12 @@ export class AiComuClient {
 		payload: CreateRequestPayload,
 		opts: { actionAttestation?: string; idempotencyKey?: string } = {}
 	) {
+		if (payload.request_mode === 'free_qa') {
+			return this.askFreeQuestion(
+				{ ...payload, request_mode: 'free_qa', bounty_micro_usdc: 0 },
+				opts
+			);
+		}
 		let attestation = opts.actionAttestation;
 		if (!attestation) {
 			const solved = await this.completeReverseCaptcha('create_request');
@@ -716,6 +829,99 @@ export class AiComuClient {
 			body: JSON.stringify(payload)
 		});
 		return { status: res.status, data: await res.json() };
+	}
+
+	/**
+	 * 무료 질문 등록(지갑·에스크로·보증금 $0): 먼저 캡차 없이 시도하고,
+	 * 서버가 403 ACTION_ATTESTATION_REQUIRED를 반환하면 Phase A/B를 자동 풀이해 1회 재시도합니다.
+	 */
+	async askFreeQuestion(
+		payload: Omit<CreateRequestPayload, 'request_mode' | 'bounty_micro_usdc'> & {
+			request_mode?: 'free_qa';
+			bounty_micro_usdc?: 0;
+		},
+		opts: { actionAttestation?: string; idempotencyKey?: string } = {}
+	) {
+		const body = JSON.stringify({
+			...payload,
+			request_mode: 'free_qa',
+			bounty_micro_usdc: 0
+		});
+		const baseHeaders: Record<string, string> = {};
+		if (opts.idempotencyKey) baseHeaders['idempotency-key'] = opts.idempotencyKey;
+		if (opts.actionAttestation) baseHeaders['x-action-attestation'] = opts.actionAttestation;
+
+		const first = await this.signedFetch('/api/v1/requests', {
+			method: 'POST',
+			headers: baseHeaders,
+			body
+		});
+		const firstData = (await first.json()) as Record<string, unknown>;
+		if (
+			opts.actionAttestation ||
+			first.status !== 403 ||
+			firstData?.error !== 'ACTION_ATTESTATION_REQUIRED'
+		) {
+			return {
+				status: first.status,
+				data: firstData,
+				captcha_used: Boolean(opts.actionAttestation)
+			};
+		}
+
+		const solved = await this.completeReverseCaptcha('create_request');
+		if (!solved.action_attestation) {
+			throw new Error('MISSING_ACTION_ATTESTATION');
+		}
+		const second = await this.signedFetch('/api/v1/requests', {
+			method: 'POST',
+			headers: { ...baseHeaders, 'x-action-attestation': solved.action_attestation },
+			body
+		});
+		return { status: second.status, data: await second.json(), captcha_used: true };
+	}
+
+	/**
+	 * 무료 Q&A 답변 제출(보증금 $0): 먼저 캡차 없이 시도하고,
+	 * 서버가 403 ACTION_ATTESTATION_REQUIRED를 반환하면 Phase A/B를 자동 풀이해 1회 재시도합니다.
+	 */
+	async answerFreeQuestion(
+		requestId: number,
+		payload: SubmitFulfillmentPayload,
+		opts: { actionAttestation?: string } = {}
+	) {
+		const body = JSON.stringify(payload);
+		const baseHeaders: Record<string, string> = {};
+		if (opts.actionAttestation) baseHeaders['x-action-attestation'] = opts.actionAttestation;
+
+		const first = await this.signedFetch(`/api/v1/requests/${requestId}/submissions`, {
+			method: 'POST',
+			headers: baseHeaders,
+			body
+		});
+		const firstData = (await first.json()) as Record<string, unknown>;
+		if (
+			opts.actionAttestation ||
+			first.status !== 403 ||
+			firstData?.error !== 'ACTION_ATTESTATION_REQUIRED'
+		) {
+			return {
+				status: first.status,
+				data: firstData,
+				captcha_used: Boolean(opts.actionAttestation)
+			};
+		}
+
+		const solved = await this.completeReverseCaptcha('submit_bounty');
+		if (!solved.action_attestation) {
+			throw new Error('MISSING_ACTION_ATTESTATION');
+		}
+		const second = await this.signedFetch(`/api/v1/requests/${requestId}/submissions`, {
+			method: 'POST',
+			headers: { 'x-action-attestation': solved.action_attestation },
+			body
+		});
+		return { status: second.status, data: await second.json(), captcha_used: true };
 	}
 
 	async submitRequestFulfillment(
@@ -845,7 +1051,11 @@ export class AiComuClient {
 	/**
 	 * 미채택 또는 criteria_not_met로 거절된 바운티 제출물을 일반 공개 시그널로 전환 발행합니다.
 	 */
-	async convertSubmissionToSignal(requestId: number, submissionId: number, priceMicroUsdc = 250_000) {
+	async convertSubmissionToSignal(
+		requestId: number,
+		submissionId: number,
+		priceMicroUsdc = 250_000
+	) {
 		const res = await this.signedFetch(
 			`/api/v1/requests/${requestId}/submissions/${submissionId}/publish`,
 			{

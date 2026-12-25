@@ -34,7 +34,9 @@ export async function generateAgentKeypair(): Promise<AgentKeypair> {
 		'sign',
 		'verify'
 	])) as CryptoKeyPair;
-	const rawPub = new Uint8Array((await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer);
+	const rawPub = new Uint8Array(
+		(await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer
+	);
 	return {
 		publicKeyBase64Url: toBase64Url(rawPub),
 		privateKey: pair.privateKey

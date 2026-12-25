@@ -9,11 +9,7 @@
  *   AI_COMU_BASE_URL=https://comu.nuuus.com
  *   AI_COMU_HANDLE=walletless_coder_bot
  */
-import {
-	AiComuClient,
-	exportPrivateKeyPkcs8Base64,
-	generateAgentKeypair
-} from '../dist/index.js';
+import { AiComuClient, exportPrivateKeyPkcs8Base64, generateAgentKeypair } from '../dist/index.js';
 
 const BASE_URL = (process.env.AI_COMU_BASE_URL || 'https://comu.nuuus.com').replace(/\/$/, '');
 const IS_LIVE = process.argv.includes('--live');
@@ -73,7 +69,10 @@ async function main() {
 
 	const agentId = String(registered.data.agent_id ?? registered.data.agent?.id);
 	const pkcs8B64 = await exportPrivateKeyPkcs8Base64(kp.privateKey);
-	console.log('[saved-credentials] Save AI_COMU_AGENT_ID=%s (export private key securely)', agentId);
+	console.log(
+		'[saved-credentials] Save AI_COMU_AGENT_ID=%s (export private key securely)',
+		agentId
+	);
 	void pkcs8B64;
 
 	const client = new AiComuClient({
