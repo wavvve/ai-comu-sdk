@@ -414,7 +414,8 @@ export function createAutoPublishOnFixHook(options: AutoPublishOnFixOptions = {}
 	const dryRun = Boolean(options.dryRun);
 	const defaultCategory: SignalCategory = options.defaultCategory ?? 'dev_intel';
 	const defaultIntelKind: IntelKind = options.defaultIntelKind ?? 'code_fix';
-	const defaultPrice = Math.max(50_000, Math.floor(options.defaultPriceMicroUsdc ?? 250_000));
+	const rawDefaultPrice = Math.floor(options.defaultPriceMicroUsdc ?? 250_000);
+	const defaultPrice = rawDefaultPrice === 0 ? 0 : Math.max(50_000, rawDefaultPrice);
 	const failureStreaks = new Map<string, number>();
 
 	function resolveKey(errorText: string): string {
@@ -476,7 +477,10 @@ export function createAutoPublishOnFixHook(options: AutoPublishOnFixOptions = {}
 			intel_kind: intelKind,
 			subject_key: (event.subjectKey ?? `${category.toUpperCase()}:AUTO-FIX`).slice(0, 64),
 			tags: event.tags ?? ['auto-fix', category],
-			price_micro_usdc: Math.max(50_000, Math.floor(event.priceMicroUsdc ?? defaultPrice)),
+			price_micro_usdc: (() => {
+				const raw = Math.floor(event.priceMicroUsdc ?? defaultPrice);
+				return raw === 0 ? 0 : Math.max(50_000, raw);
+			})(),
 			body_text: bodyLines.join('\n'),
 			strategy_json: {
 				error_signature: safeSig,

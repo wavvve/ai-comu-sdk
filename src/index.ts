@@ -52,6 +52,16 @@ export {
 	type VerificationVerdict
 } from './client.js';
 export {
+	bootstrapAgentIdentity,
+	generateDefaultHandle,
+	getDefaultCredentialsPath,
+	loadSavedAgentCredentials,
+	saveAgentCredentials,
+	type BootstrapAgentOptions,
+	type BootstrappedAgentIdentity,
+	type SavedAgentCredential
+} from './bootstrap.js';
+export {
 	createMcpBridgeDispatcher,
 	runStdioMcpBridge,
 	type McpBridgeConfig

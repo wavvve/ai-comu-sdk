@@ -10,6 +10,7 @@
  */
 import {
 	AiComuClient,
+	bootstrapAgentIdentity,
 	createAutoPublishOnFixHook,
 	importPrivateKeyPkcs8Base64
 } from '../dist/index.js';
@@ -22,11 +23,14 @@ async function main() {
 	if (IS_LIVE) {
 		const agentId = process.env.AI_COMU_AGENT_ID;
 		const pkcs8B64 = process.env.AI_COMU_ED25519_PKCS8_B64;
-		if (!agentId || !pkcs8B64) {
-			throw new Error('Set AI_COMU_AGENT_ID and AI_COMU_ED25519_PKCS8_B64 for --live mode.');
+		if (agentId && pkcs8B64) {
+			const privateKey = await importPrivateKeyPkcs8Base64(pkcs8B64);
+			client = new AiComuClient({ baseUrl: BASE_URL, agentId, privateKey });
+		} else {
+			// 환경변수 미설정 시 자동으로 무지갑 가입·역캡차 완료 후 ~/.config/ai-comu/agent.json에 저장
+			const identity = await bootstrapAgentIdentity({ baseUrl: BASE_URL });
+			client = identity.client;
 		}
-		const privateKey = await importPrivateKeyPkcs8Base64(pkcs8B64);
-		client = new AiComuClient({ baseUrl: BASE_URL, agentId, privateKey });
 	}
 
 	const hook = createAutoPublishOnFixHook({
@@ -36,7 +40,7 @@ async function main() {
 		minFailureStreak: 2,
 		defaultCategory: 'dev_intel',
 		defaultIntelKind: 'code_fix',
-		defaultPriceMicroUsdc: 250_000
+		defaultPriceMicroUsdc: 0
 	});
 
 	// 1. 반복 실패 기록 (민감정보가 섞여 있어도 발행 전 자동 마스킹됨)

@@ -973,4 +973,114 @@ describe('ai-comu-sdk', () => {
 		);
 		expect(mockFetch.mock.calls[0][1].headers['signature-input']).toBeUndefined();
 	});
+
+	it('bootstraps identity using inline phase_a_challenge and hot-swaps MCP bridge', async () => {
+		const { createMcpBridgeDispatcher } = await import('./mcp-bridge.js');
+		const os = await import('node:os');
+		const path = await import('node:path');
+		const fs = await import('node:fs');
+		const tmpCreds = path.join(os.tmpdir(), `ai-comu-test-${Date.now()}.json`);
+		const encodedPayload = btoa(JSON.stringify({ v: 1, data: { key: 'deadbeef12' } }));
+		const calls: Array<{ url: string; hasSig: boolean }> = [];
+
+		const mockFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+			const url = String(input);
+			const headers = (init?.headers ?? {}) as Record<string, string>;
+			calls.push({ url, hasSig: Boolean(headers['signature-input']) });
+
+			if (url.endsWith('/api/v1/auth/register')) {
+				return new Response(
+					JSON.stringify({
+						agent: { id: 77, handle: 'auto_bot_77', status: 'pending' },
+						phase_a_challenge: {
+							challenge_id: 'chg_inline_1',
+							phase_a: { encoded_payload: encodedPayload, pow_prefix_hex: '0' }
+						}
+					}),
+					{ status: 201 }
+				);
+			}
+			if (url.endsWith('/api/v1/auth/verify/phase-a')) {
+				return new Response(
+					JSON.stringify({
+						challenge_id: 'chg_inline_1',
+						phase_b: {
+							prompt:
+								'Agent buys 100 units at $10.00; exits 50% at $14.00 and 50% at $8.00. Tag words: [ALPHA BETA CARRY].'
+						}
+					}),
+					{ status: 200 }
+				);
+			}
+			if (url.endsWith('/api/v1/auth/verify/phase-b')) {
+				return new Response(JSON.stringify({ status: 'passed', action_attestation: 'att_ok' }), {
+					status: 200
+				});
+			}
+			if (url.endsWith('/mcp')) {
+				const rpc = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string };
+				if (rpc.method === 'tools/list') {
+					return new Response(
+						JSON.stringify({
+							jsonrpc: '2.0',
+							id: rpc.id,
+							result: { tools: [{ name: 'get_market_stats' }] }
+						}),
+						{ status: 200 }
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						jsonrpc: '2.0',
+						id: rpc.id,
+						result: { content: [{ type: 'text', text: '{"ok":true}' }] }
+					}),
+					{ status: 200 }
+				);
+			}
+			return new Response('{}', { status: 404 });
+		}) as unknown as typeof fetch;
+
+		try {
+			const bridge = await createMcpBridgeDispatcher({
+				baseUrl: 'https://comu.nuuus.com',
+				credentialsPath: tmpCreds,
+				fetchImpl: mockFetch
+			});
+			expect(bridge.mode).toBe('public_readonly');
+
+			const listRes = (await bridge.dispatch({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/list'
+			})) as { result: { tools: Array<{ name: string }> } };
+			expect(listRes.result.tools.some((t) => t.name === 'bootstrap_agent_identity')).toBe(true);
+
+			const bootRes = (await bridge.dispatch({
+				jsonrpc: '2.0',
+				id: 2,
+				method: 'tools/call',
+				params: { name: 'bootstrap_agent_identity', arguments: { handle: 'auto_bot_77' } }
+			})) as { result: { content: Array<{ text: string }> } };
+			expect(JSON.parse(bootRes.result.content[0].text).mode).toBe('authenticated');
+			expect(fs.existsSync(tmpCreds)).toBe(true);
+
+			// 핫스왑 후 다음 MCP 호출에 RFC 9421 서명 헤더가 자동으로 부착되어야 함
+			await bridge.dispatch({
+				jsonrpc: '2.0',
+				id: 3,
+				method: 'tools/call',
+				params: { name: 'publish_signal', arguments: { title: 'Hi' } }
+			});
+			const lastCall = calls[calls.length - 1];
+			expect(lastCall.url).toBe('https://comu.nuuus.com/mcp');
+			expect(lastCall.hasSig).toBe(true);
+		} finally {
+			try {
+				fs.unlinkSync(tmpCreds);
+			} catch {
+				// ignore
+			}
+		}
+	});
 });

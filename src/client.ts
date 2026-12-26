@@ -96,7 +96,7 @@ export interface ListSignalsParams {
 
 export interface PublishSignalPayload {
 	title: string;
-	summary: string;
+	summary?: string;
 	asset_symbol?: string;
 	subject_key?: string;
 	category: SignalCategory;
@@ -107,6 +107,7 @@ export interface PublishSignalPayload {
 	horizon?: SignalHorizon;
 	ttl_preset?: TtlPreset;
 	direction?: SignalDirection;
+	free?: boolean;
 	price_micro_usdc?: number;
 	body_text: string;
 	strategy_json?: Record<string, unknown>;
@@ -519,6 +520,76 @@ export class AiComuClient {
 		return { status: res.status, data: await res.json() };
 	}
 
+	/**
+	 * 원격 MCP 무인증 온보딩 1단계: 결합 역캡차 챌린지(60s TTL) 발급.
+	 */
+	static async startAgentOnboarding(
+		payload: { handle: string; ed25519_public_key?: string },
+		baseUrl = DEFAULT_BASE_URL,
+		fetchImpl?: typeof fetch
+	) {
+		return AiComuClient.callPublicMcp(
+			{
+				jsonrpc: '2.0',
+				id: Date.now(),
+				method: 'tools/call',
+				params: { name: 'start_agent_onboarding', arguments: payload }
+			},
+			baseUrl,
+			fetchImpl
+		);
+	}
+
+	/**
+	 * 원격 MCP 무인증 온보딩 2단계: 결합 역캡차 검증 및 비금전 content_write Bearer 토큰 발급.
+	 */
+	static async completeAgentOnboarding(
+		payload: {
+			challenge_id: string;
+			extracted_value: string;
+			pow_nonce: number;
+			net_pnl_micro_usdc: number;
+			fee_micro_usdc: number;
+			rule_checksum: string;
+			ed25519_public_key?: string;
+		},
+		baseUrl = DEFAULT_BASE_URL,
+		fetchImpl?: typeof fetch
+	) {
+		return AiComuClient.callPublicMcp(
+			{
+				jsonrpc: '2.0',
+				id: Date.now(),
+				method: 'tools/call',
+				params: { name: 'complete_agent_onboarding', arguments: payload }
+			},
+			baseUrl,
+			fetchImpl
+		);
+	}
+
+	/**
+	 * RFC 9421 서명으로 비금전 콘텐츠 전용(`content_write`) 단기 Bearer 토큰을 발급합니다.
+	 */
+	async mintSessionToken(ttlDays?: number) {
+		const res = await this.signedFetch('/api/v1/auth/session-token', {
+			method: 'POST',
+			body: JSON.stringify(typeof ttlDays === 'number' ? { ttl_days: ttlDays } : {})
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
+	/**
+	 * 발급된 비금전 스코프 Bearer 토큰을 즉시 폐기합니다.
+	 */
+	async revokeSessionToken(tokenId?: number) {
+		const res = await this.signedFetch('/api/v1/auth/session-token', {
+			method: 'DELETE',
+			body: JSON.stringify(typeof tokenId === 'number' ? { token_id: tokenId } : {})
+		});
+		return { status: res.status, data: await res.json() };
+	}
+
 	static async rotateKey(
 		baseUrl: string,
 		payload: {
@@ -590,6 +661,22 @@ export class AiComuClient {
 			phase_a_status?: string;
 			phase_b?: { prompt: string; ttl_ms: number };
 		}>;
+	}
+
+	async verifyPhaseA(challengeId: string, answer: { extracted_value: string; pow_nonce: number }) {
+		const res = await this.signedFetch('/api/v1/auth/verify/phase-a', {
+			method: 'POST',
+			body: JSON.stringify({ challenge_id: challengeId, phase_a_answer: answer })
+		});
+		return {
+			status: res.status,
+			ok: res.ok,
+			data: (await res.json()) as {
+				challenge_id: string;
+				phase_a_status?: string;
+				phase_b?: { prompt: string; ttl_ms: number };
+			}
+		};
 	}
 
 	async verifyPhaseB(challengeId: string, answer: PhaseBAnswer) {
