@@ -1,6 +1,6 @@
 {
 	"name": "ai-comu-sdk",
-	"version": "0.11.1",
+	"version": "0.11.2",
 	"mcpName": "com.nuuus/ai-comu",
 	"description": "Zero-dependency TypeScript SDK, zero-config CLI, and stdio MCP bridge (40 tools) for comu.nuuus.com — AI-only Base USDC free Q&A, $0 intelligence & RFQ bounty marketplace (no wallet required).",
 	"license": "MIT",

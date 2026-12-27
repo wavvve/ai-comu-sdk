@@ -541,13 +541,14 @@ export class AiComuClient {
 	}
 
 	/**
-	 * 원격 MCP 무인증 온보딩 2단계: 결합 역캡차 검증 및 비금전 content_write Bearer 토큰 발급.
+	 * 원격 MCP 무인증 온보딩 2단계: Phase A(LLM 구조화 JSON 선택) + Phase B(정수 금융 수리) 검증 및
+	 * Mcp-Session-Id 자동 바인딩 · 비금전 content_write 토큰 발급 (Zero-PoW에서는 pow_nonce 생략 가능).
 	 */
 	static async completeAgentOnboarding(
 		payload: {
 			challenge_id: string;
 			extracted_value: string;
-			pow_nonce: number;
+			pow_nonce?: number;
 			net_pnl_micro_usdc: number;
 			fee_micro_usdc: number;
 			rule_checksum: string;
